@@ -2,27 +2,44 @@
 // ACTUATOR CONTROL (fan PWM + tach, mist relay)
 //
 // Same pull model as /api/schedule: the Pi cannot be pushed to, so a "command"
-// is just the latest MANUAL/AUTOMATION row in ActuatorLog. The Pi polls for it.
+// is just the latest MANUAL/AUTOMATION row in actuatorlog. The Pi polls for it.
 // The Pi reports back through POST /api/actuatorState: the real ON/OFF goes to
-// Actuator.status, and periodic telemetry (rpm/pulseCount/dutyPercent) is
-// written as its own ActuatorLog row with triggerSource='SYSTEM' so it never
-// gets picked up as a command.
+// actuator.status, and each moment the hardware changed becomes a RESPONSE row,
+// which is never picked up as a command. A fan's RESPONSE carries its reading
+// (duty, rpm, pulseCount), measured on the Pi after the change. There is no
+// periodic telemetry row any more; old SYSTEM rows are history only.
 //
-// Was the fenced "v2.2.1af" block in server.js.
+// V4: commands and logs belong to the PLACE (ActuatorGroup), not to the
+// hardware. The dashboard commands a groupID. The Pi still polls and reports
+// with its actuatorID, which is mapped to the place it is fitted at, so a
+// replacement mister at the same place picks up where the old one left off.
+// See groups.js and docs/plans/v4Plan.md sections 3.3 and 3.5.
 // ===========================================================================
 
 const express = require('express')
 const router = express.Router()
 
 const { pool } = require('../db')
-const { toEpochMs, toInt, toFloat, findOrCreate, asyncRoute } = require('../helpers')
+const { toSqlDateTime, toEpochMs, toInt, toFloat, findOrCreate, asyncRoute } = require('../helpers')
+const { ACTUATOR, registerInGroup, currentGroupOf } = require('../groups')
 const {
   ACTUATOR_ACTIONS,
-  TRIGGER_SOURCES,
+  COMMAND_SOURCES,
   ACTUATOR_STATES,
+  TIME_CONFIDENCE,
   MAX_MIST_SECONDS,
   MAX_FAN_SECONDS
 } = require('../config')
+
+// The answer to a Pi whose actuatorID is not fitted at any place: swapped out,
+// or from a database that has been rebuilt. Current actuator clients drop the
+// ID and register again on a 404.
+function notFitted(res, actuatorID) {
+  return res.status(404).json({
+    success: false,
+    message: `no actuator ${actuatorID} at any place - re-register`
+  })
+}
 
 // How long a run of each kind may last. Which ACTION carries a duration is the
 // same question as which one starts a run: ON is the mist relay starting, and
@@ -40,11 +57,8 @@ const DURATION_CAP_SECONDS = {
 router.post('/registerActuator', asyncRoute(async (req, res) => {
   const { deviceUUID, actuatorType, locationName, actuatorName, description } = req.body;
 
-  // locationName is REQUIRED, matching registerSensor. It used to be optional,
-  // and it cannot be now: an actuator is identified by
-  // (deviceID, typeID, locationID), and MySQL treats every NULL in a UNIQUE key
-  // as distinct - so a NULL locationID would make the upsert below insert a
-  // fresh row on every single registration instead of finding the existing one.
+  // locationName is REQUIRED, matching registerSensor: the place an actuator
+  // fills is (location, type), so without a location there is no place.
   if (!deviceUUID || !actuatorType || !locationName) {
     return res.status(400).json({
       success: false,
@@ -52,56 +66,55 @@ router.post('/registerActuator', asyncRoute(async (req, res) => {
     });
   }
 
-  // The Device comes first. This is what registerSensor has always done and
-  // registerActuator never did, which is why the mist Pi had no Device row at
-  // all - and therefore nothing for the dashboard to show as ONLINE once
-  // liveness moved to DeviceStatus.
-  const deviceID = await findOrCreate('Device', 'deviceUUID', 'deviceID', deviceUUID);
-  const typeID = await findOrCreate('ActuatorType', 'typeName', 'typeID', actuatorType);
-  const locationID = await findOrCreate('Location', 'locationName', 'locationID', locationName);
+  // The device comes first, as in registerSensor, so the device agent's
+  // heartbeats from an actuator-only Pi have a device row to land on.
+  const deviceID = await findOrCreate('device', 'deviceUUID', 'deviceID', deviceUUID);
+  const locationID = await findOrCreate('location', 'locationName', 'locationID', locationName);
 
-  // Upserts on uq_actuator_identity (deviceID, typeID, locationID) - the same
-  // shape as uq_sensor_identity. The old key was deviceUUID alone, which is
-  // what limited a Pi to exactly one actuator; the fan and the mister can now
-  // share a box.
-  await pool.execute(
-    `INSERT INTO Actuator (deviceID, typeID, locationID, actuatorName, description)
-     VALUES (?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE actuatorID = actuatorID`,
-    [deviceID, typeID, locationID, actuatorName || null, description || null]
-  );
-
-  // insertId is unreliable after a no-op ON DUPLICATE KEY UPDATE, so read the
-  // row back rather than trusting it - same reason registerSensor re-selects.
-  const [actuatorRows] = await pool.execute(
-    `SELECT actuatorID FROM Actuator
-     WHERE deviceID = ? AND typeID = ? AND locationID = ?`,
-    [deviceID, typeID, locationID]
-  );
+  const { hwID, groupID, outcome } = await registerInGroup(ACTUATOR, {
+    deviceID,
+    type: actuatorType,
+    locationID,
+    details: { actuatorName: actuatorName || null, actuatordescription: description || null }
+  });
 
   res.status(200).json({
     success: true,
-    actuatorID: actuatorRows[0].actuatorID,
+    actuatorID: hwID,
+    groupID,
     deviceID,
-    typeID,
-    locationID
+    locationID,
+    swapped: outcome === 'swapped'
   });
 
 }));
 
 // Dashboard/rule -> issue a command (ON / OFF / SET_SPEED)
 router.post('/actuatorCommand', asyncRoute(async (req, res) => {
-  const actuatorID = toInt(req.body.actuatorID);
   const action = req.body.action;
   const pwmDutyPercent = toFloat(req.body.pwmDutyPercent);
-  const triggerSource = TRIGGER_SOURCES.includes(req.body.triggerSource)
-    ? req.body.triggerSource
-    : 'MANUAL';
 
-  if (actuatorID == null || !ACTUATOR_ACTIONS.includes(action)) {
+  // Commands only. SYSTEM and RESPONSE rows are the Pi's, written through
+  // /api/actuatorState; this route used to accept any value and so let a
+  // caller forge one. Absent still means MANUAL, the dashboard's case.
+  const triggerSource = req.body.triggerSource ?? 'MANUAL';
+
+  if (!COMMAND_SOURCES.includes(triggerSource)) {
     return res.status(400).json({
       success: false,
-      message: `actuatorID required, action must be one of ${ACTUATOR_ACTIONS.join(', ')}`
+      message: `triggerSource must be one of ${COMMAND_SOURCES.join(', ')}`
+    });
+  }
+
+  // The place to command. A caller that still names the hardware (a script
+  // written before V4) is mapped to the place that actuator is fitted at.
+  const groupID = toInt(req.body.groupID) ??
+    await currentGroupOf(ACTUATOR, toInt(req.body.actuatorID));
+
+  if (groupID == null || !ACTUATOR_ACTIONS.includes(action)) {
+    return res.status(400).json({
+      success: false,
+      message: `groupID required, action must be one of ${ACTUATOR_ACTIONS.join(', ')}`
     });
   }
 
@@ -143,19 +156,29 @@ router.post('/actuatorCommand', asyncRoute(async (req, res) => {
   // Optimistic: this is intent, not fact. A device that reports back via
   // /api/actuatorState overwrites it with what the hardware is really doing
   // on its next poll, and until then intent is the best answer available.
+  // It lands on whichever actuator is fitted at the place now.
   //
-  await pool.execute(
-    'UPDATE Actuator SET status = ?, statusUpdatedAt = NOW(6) WHERE actuatorID = ?',
-    [newStatus, actuatorID]
+  // affectedRows doubles as the existence check: statusUpdatedAt changes on
+  // every call, so a matching row always counts as changed.
+  const [updated] = await pool.execute(
+    `UPDATE actuator a
+     JOIN ActuatorGroup g ON g.actuatorID = a.actuatorID
+     SET a.status = ?, a.statusUpdatedAt = NOW(6)
+     WHERE g.groupID = ?`,
+    [newStatus, groupID]
   );
+
+  if (updated.affectedRows === 0) {
+    return res.status(404).json({ success: false, message: `no actuator place ${groupID}` });
+  }
 
   const [result] = await pool.execute(
-    `INSERT INTO ActuatorLog (actuatorID, action, pwmDutyPercent, durationSeconds, triggerSource)
+    `INSERT INTO actuatorlog (groupID, action, pwmDutyPercent, durationSeconds, triggerSource)
      VALUES (?, ?, ?, ?, ?)`,
-    [actuatorID, action, pwmDutyPercent, durationSeconds, triggerSource]
+    [groupID, action, pwmDutyPercent, durationSeconds, triggerSource]
   );
 
-  res.status(201).json({ success: true, actionID: result.insertId, durationSeconds });
+  res.status(201).json({ success: true, actionID: result.insertId, groupID, durationSeconds });
 
 }));
 
@@ -166,21 +189,26 @@ router.get('/actuatorCommand', asyncRoute(async (req, res) => {
     return res.status(400).json({ success: false, message: 'actuatorID is required' });
   }
 
-  // Latest real command, excluding SYSTEM telemetry rows.
+  // The Pi asks as its hardware; the command belongs to the place.
+  const groupID = await currentGroupOf(ACTUATOR, actuatorID);
+  if (groupID == null) return notFitted(res, actuatorID);
+
+  // Latest real command. SYSTEM telemetry and RESPONSE rows are never served:
+  // a RESPONSE handed back as a command would be re-executed.
   //
-  // Ordered by actionID, NOT recordedAt: that column is a plain TIMESTAMP,
-  // so it only resolves to the second. Two commands inside one second - an
-  // operator mis-clicking ON and correcting it straight away - would come
-  // back in undefined order. For a fan that is one bad duty cycle. For a
+  // Ordered by actionID, NOT recordedAt. Insert order is the order the
+  // commands were given; a clock is not. Two commands inside one moment - an
+  // operator mis-clicking ON and correcting it straight away - must come back
+  // newest first. For a fan a wrong order is one bad duty cycle. For a
   // latching mist relay it leaves the mister running while the dashboard
   // shows OFF.
-  const [rows] = await pool.execute(
+  const [rows] = await pool.query(
     `SELECT actionID, action, pwmDutyPercent, durationSeconds, recordedAt
-     FROM ActuatorLog
-     WHERE actuatorID = ? AND triggerSource IN ('MANUAL','AUTOMATION')
+     FROM actuatorlog
+     WHERE groupID = ? AND triggerSource IN (?)
      ORDER BY actionID DESC
      LIMIT 1`,
-    [actuatorID]
+    [groupID, COMMAND_SOURCES]
   );
 
   // A device that has never been commanded is off, and stays off.
@@ -210,34 +238,176 @@ router.get('/actuatorCommand', asyncRoute(async (req, res) => {
 
 }));
 
-// Every actuator reports back here: what the hardware is actually doing, plus
-// feedback readings if it has any.
+// ===========================================================================
+// RESPONSE events: the moment the hardware actually changed
 //
-//   mist relay: { actuatorID, state }
-//   fan:        { actuatorID, state, pwmDutyPercent, pulseCount, rpm }
+// The Pi stamps each change with its own corrected clock right after the
+// hardware call returns, queues it on disk, and sends the queue with its state
+// report until the backend answers 200. Each event becomes one actuatorlog row
+// with triggerSource = 'RESPONSE' (v4Plan.md section 3.5):
+//
+//   { actionID | null, state: 'ON'|'OFF', pwmDutyPercent?, rpm?, pulseCount?,
+//     executedAt: <epoch ms>, timeConfidence, cause }
+//
+// rpm and pulseCount are the fan's tach reading, taken after the change, so
+// the row says what the fan did and not only what it was set to. A fan stall
+// is an event too (cause STALL, rpm 0, no command), and so is it turning again
+// (RECOVERED).
+//
+// recordedAt is the Pi's executedAt, not the time the report arrived: a report
+// held back by an outage still says when the mister really switched.
+// responseTo is the command it carried out; null when the Pi acted on its own
+// (a timer ending, startup, shutdown). `cause` is for the Pi's own journal and
+// is not stored.
+//
+// An event that can never be stored is dropped and logged, and the reply is
+// still 200. The Pi only clears its queue on a 200, so refusing a bad event
+// would have it re-sent forever and block every event queued behind it.
+// ===========================================================================
+
+// Same TIMESTAMP bounds as sensorRecord uploads (routes/sensors.js).
+const TIMESTAMP_MIN_MS = Date.UTC(1970, 0, 2)
+const TIMESTAMP_MAX_MS = Date.UTC(2038, 0, 18)
+
+// More than any real outage produces for one actuator, and a bound on what one
+// request can make the server do.
+const MAX_EVENTS_PER_REPORT = 200
+
+/** One event as actuatorlog values, or { fault } saying why it cannot be. */
+function mapEvent(event) {
+  if (event == null || typeof event !== 'object') return { fault: 'not an object' }
+
+  const executedAt = Number(event.executedAt)
+  if (!Number.isFinite(executedAt) || executedAt < TIMESTAMP_MIN_MS || executedAt > TIMESTAMP_MAX_MS) {
+    return { fault: `executedAt ${JSON.stringify(event.executedAt)} is not a usable time` }
+  }
+
+  if (event.state !== 'ON' && event.state !== 'OFF') {
+    return { fault: `state ${JSON.stringify(event.state)} is not ON or OFF` }
+  }
+
+  const duty = toFloat(event.pwmDutyPercent)
+  if (duty != null && (duty < 0 || duty > 100)) {
+    return { fault: `pwmDutyPercent ${duty} is outside 0-100` }
+  }
+
+  // A reading that is not a sensible count is stored as no reading rather than
+  // refusing the event: the moment it carries is still worth keeping.
+  const rpm = toInt(event.rpm)
+  const pulseCount = toInt(event.pulseCount)
+
+  return {
+    // A fan reports its duty and logs as SET_SPEED, like its commands; a relay
+    // has only a state.
+    action: duty != null ? 'SET_SPEED' : event.state,
+    duty,
+    rpm: rpm != null && rpm >= 0 ? rpm : null,
+    pulseCount: pulseCount != null && pulseCount >= 0 ? pulseCount : null,
+    actionID: toInt(event.actionID),
+    confidence: TIME_CONFIDENCE.includes(event.timeConfidence) ? event.timeConfidence : 'UNKNOWN',
+    recordedAt: toSqlDateTime(executedAt)
+  }
+}
+
+/** Store a report's events at `groupID`. Returns { accepted, dropped }. */
+async function storeResponses(groupID, actuatorID, events) {
+  const mapped = []
+  let dropped = 0
+
+  for (const event of events.slice(0, MAX_EVENTS_PER_REPORT)) {
+    const m = mapEvent(event)
+
+    if (m.fault) {
+      dropped += 1
+      console.warn(`actuator ${actuatorID}: RESPONSE event dropped - ${m.fault}`)
+    } else {
+      mapped.push(m)
+    }
+  }
+
+  dropped += Math.max(0, events.length - MAX_EVENTS_PER_REPORT)
+
+  if (mapped.length === 0) return { accepted: 0, dropped }
+
+  // responseTo must name a COMMAND at this place. An actionID that does not -
+  // one from a rebuilt database, say - is kept as an unlinked event rather
+  // than failing the foreign key, which would refuse the whole report and
+  // jam the Pi's queue behind it.
+  const asked = [...new Set(mapped.map(m => m.actionID).filter(id => id != null))]
+  const commands = new Set()
+
+  if (asked.length) {
+    const [rows] = await pool.query(
+      `SELECT actionID FROM actuatorlog
+       WHERE groupID = ? AND actionID IN (?) AND triggerSource IN (?)`,
+      [groupID, asked, COMMAND_SOURCES]
+    )
+    rows.forEach(r => commands.add(Number(r.actionID)))
+  }
+
+  // The no-op update is what absorbs a re-sent event: it has the same Pi
+  // timestamp, so it lands on uq_actlog_event (groupID, triggerSource,
+  // recordedAt). It assigns groupID, not actionID - assigning the
+  // AUTO_INCREMENT column fails a multi-row upsert with errno 1869 (see the
+  // same note in routes/sensors.js).
+  await pool.query(
+    `INSERT INTO actuatorlog
+       (groupID, action, pwmDutyPercent, pulseCount, rpm, triggerSource, responseTo,
+        timeConfidence, recordedAt)
+     VALUES ?
+     ON DUPLICATE KEY UPDATE groupID = groupID`,
+    [mapped.map(m => [
+      groupID,
+      m.action,
+      m.duty,
+      m.pulseCount,
+      m.rpm,
+      'RESPONSE',
+      commands.has(m.actionID) ? m.actionID : null,
+      m.confidence,
+      m.recordedAt
+    ])]
+  )
+
+  // Accepted, not "stored": a re-sent event is accepted and absorbed, and
+  // affectedRows cannot tell the two apart (mysql2 counts a row the no-op
+  // update matched as affected).
+  return { accepted: mapped.length, dropped }
+}
+
+// Every actuator reports back here: what the hardware is actually doing, plus
+// the moments it changed.
+//
+//   mist relay: { actuatorID, state, events? }
+//   fan:        { actuatorID, state, pwmDutyPercent, events? }
+//
+// Both report only when they have an event to send. A fan's reading travels
+// inside its events. Top-level pulseCount and rpm, which an older fan client
+// still sends every 15 s, are accepted and ignored.
+//
+// `events` is optional, so an actuator Pi that has not been updated keeps
+// working; it just writes no RESPONSE rows.
 //
 // This used to be two endpoints, and the split was the cause of a bug: the
-// fan's endpoint only logged telemetry, so its Actuator.status was only ever
+// fan's endpoint only logged telemetry, so its actuator status was only ever
 // the optimistic write from POST /api/actuatorCommand. A timed fan run ended on
 // the Pi and the dashboard went on saying ON until somebody sent another
 // command.
 //
 // The split existed because the fan's endpoint wrote a SET_SPEED log row on
 // every call, which would have buried a relay's ON/OFF history under heartbeat
-// noise. The log row is now written only when there are readings to put in it,
-// so a relay still adds nothing to ActuatorLog, which stays a record of
-// commands plus the fan's feedback.
+// noise. Later the fan's 15 s report wrote a SYSTEM row each time - thousands a
+// day per fan, idle or not, and only the newest was ever read - so the reading
+// moved onto the fan's RESPONSE rows and the fan stopped reporting when idle.
+// actuatorlog is now commands and RESPONSE rows only.
 async function reportActuator(req, res) {
   const actuatorID = toInt(req.body.actuatorID);
   const pwmDutyPercent = toFloat(req.body.pwmDutyPercent);
-  const pulseCount = toInt(req.body.pulseCount);
-  const rpm = toInt(req.body.rpm);
+  const events = Array.isArray(req.body.events) ? req.body.events : [];
   // powerDraw and signalStrength are still accepted and ignored. Both columns
   // went in M005: the hardware has no current readback at all, and RSSI is a
   // property of the Pi's one radio rather than of each actuator on it. Older
   // fan clients keep sending them; there is no reason to 400 for that.
-
-  const hasTelemetry = pwmDutyPercent != null || pulseCount != null || rpm != null;
 
   // A fan client from before the merge sends duty but no state. The duty it
   // applied is exactly what state means for a fan, so derive it rather than
@@ -255,45 +425,46 @@ async function reportActuator(req, res) {
   }
 
   // Unlike the optimistic write in POST /api/actuatorCommand, this is the
-  // device telling us what the hardware is actually doing.
+  // device telling us what the hardware is actually doing. It is a property
+  // of the hardware, so it stays on `actuator`, not on the place.
   //
   // It is NOT a heartbeat - the device agent reports liveness, once per Pi. So
-  // statusUpdatedAt means "last reported": the relay reports only when its
-  // state changes, the fan on every telemetry report as well.
+  // statusUpdatedAt means "last reported", and both the relay and the fan
+  // report only when something changed.
   const [result] = await pool.execute(
-    'UPDATE Actuator SET status = ?, statusUpdatedAt = NOW(6) WHERE actuatorID = ?',
+    'UPDATE actuator SET status = ?, statusUpdatedAt = NOW(6) WHERE actuatorID = ?',
     [state, actuatorID]
   );
 
-  // affectedRows was never checked, so a relay reporting to an actuatorID that
-  // no longer exists - the normal state of affairs for a few minutes after the
-  // database is rebuilt, and permanently if that Pi is never restarted - was
-  // answered success:true forever while nothing at all was recorded.
-  //
   // affectedRows is a sound existence test HERE specifically because
   // statusUpdatedAt = NOW(6) changes on every call: mysql2 reports rows
   // actually CHANGED, so a matching row whose state was already correct would
   // otherwise report 0 and produce a false 404.
   //
-  // Checked before the log insert, so a stale actuatorID gets this 404 rather
-  // than a foreign-key 500.
-  if (result.affectedRows === 0) {
-    return res.status(404).json({
-      success: false,
-      message: `no actuator ${actuatorID} - re-register`
-    });
-  }
+  // Without this check, a relay reporting to an actuatorID that no longer
+  // exists - normal for a few minutes after the database is rebuilt - was
+  // answered success:true forever while nothing was recorded.
+  if (result.affectedRows === 0) return notFitted(res, actuatorID);
 
-  // Feedback reading, kept separate from real commands via triggerSource='SYSTEM'
-  if (hasTelemetry) {
-    await pool.execute(
-      `INSERT INTO ActuatorLog (actuatorID, action, pwmDutyPercent, pulseCount, rpm, triggerSource)
-       VALUES (?, 'SET_SPEED', ?, ?, ?, 'SYSTEM')`,
-      [actuatorID, pwmDutyPercent, pulseCount, rpm]
-    );
-  }
+  // Events are about the place. Hardware that has been swapped out has
+  // nowhere to put them, and is told to register again; its events stay
+  // queued on the Pi until it has a place.
+  const groupID = await currentGroupOf(ACTUATOR, actuatorID);
+  if (groupID == null) return notFitted(res, actuatorID);
 
-  res.status(200).json({ success: true, serverEpochMs: Date.now() });
+  const responses = events.length
+    ? await storeResponses(groupID, actuatorID, events)
+    : { accepted: 0, dropped: 0 };
+
+  res.status(200).json({
+    success: true,
+    groupID,
+    // The Pi clears every event it sent once it sees a 200. These two only
+    // say what became of them, for the journal.
+    eventsAccepted: responses.accepted,
+    eventsDropped: responses.dropped,
+    serverEpochMs: Date.now()
+  });
 }
 
 router.post('/actuatorState', asyncRoute(reportActuator));
@@ -303,49 +474,74 @@ router.post('/actuatorState', asyncRoute(reportActuator));
 // fan runs a fan_control.py that posts to /api/actuatorState.
 router.post('/actuatorStatus', asyncRoute(reportActuator));
 
-// List actuators + latest known status, like /api/devices
+// One row per PLACE (ActuatorGroup), with the actuator fitted there now.
 router.get('/actuators', asyncRoute(async (req, res) => {
   const [rows] = await pool.query(
-    // Liveness comes from the actuator's DEVICE now - there is no
-    // ActuatorStatus table. `a.status` is what the hardware is doing;
-    // `st.connectionStatus` is whether the Pi carrying it is reachable.
+    // Liveness comes from the actuator's DEVICE: `a.status` is what the
+    // hardware is doing; `st.connectionStatus` is whether the Pi carrying it
+    // is reachable.
     //
-    // The ActuatorLog join does not filter on `rpm IS NOT NULL`. It used to,
-    // which made it "latest row that had an rpm" rather than "latest row", so a
-    // fan with a dead tach would freeze its duty alongside its rpm. Unfiltered,
-    // duty is always current and lastRpm reads NULL until the fan reports one -
-    // which the panel renders as no rpm rather than as an hour-old number
-    // sitting next to a fresh duty.
-    `SELECT a.actuatorID, a.deviceID, a.actuatorName, a.description,
+    // `ll` is the newest row the PI wrote, so the duty shown is what the fan
+    // is doing, not what was last asked of it. That is a RESPONSE now, with
+    // the rpm measured after the change, or a stall; SYSTEM rows are from
+    // before the fan stopped sending periodic reports. lastRpm reads NULL when
+    // that row has no reading (a change superseded before it was measured, a
+    // shutdown), which the panel renders as no rpm rather than as an old
+    // number next to a fresh duty. A command never writes these, so
+    // experiments can tell the Pi's response from their own request by
+    // lastPulseCount being set.
+    //
+    // `lc` is the newest command and `lr` the first RESPONSE that carried it
+    // out. No `lr` means the command has not run, or never will (superseded)
+    // - but only for a Pi that reports RESPONSEs at all. lastResponseID says
+    // whether this place has ever had one: commands from before V4, or to a
+    // Pi still running an older client, have none.
+    `SELECT g.groupID, g.actuatorID, a.deviceID, g.locationID, loc.locationName,
+            a.type, a.actuatorName, a.actuatordescription AS description,
             a.status, a.statusUpdatedAt, a.isActive,
-            at.typeName, loc.locationName,
-            d.deviceUUID, d.hostname,
+            d.deviceUUID, d.devicename,
             st.connectionStatus,
             st.lastHeartbeat AS lastTelemetryAt,
             ll.pwmDutyPercent AS lastDutyPercent,
-            ll.rpm AS lastRpm, ll.pulseCount AS lastPulseCount
-     FROM Actuator a
-     LEFT JOIN ActuatorType at ON at.typeID = a.typeID
-     LEFT JOIN Location loc ON loc.locationID = a.locationID
-     LEFT JOIN Device d ON d.deviceID = a.deviceID
-     LEFT JOIN DeviceStatus st ON st.deviceID = a.deviceID
-     LEFT JOIN ActuatorLog ll ON ll.actionID = (
-       SELECT MAX(actionID) FROM ActuatorLog WHERE actuatorID = a.actuatorID
+            ll.rpm AS lastRpm, ll.pulseCount AS lastPulseCount,
+            lc.actionID AS lastCommandID, lc.action AS lastCommandAction,
+            lc.recordedAt AS lastCommandAt,
+            lr.recordedAt AS lastCommandRanAt,
+            lr.timeConfidence AS lastCommandRanConfidence,
+            (SELECT MAX(actionID) FROM actuatorlog
+              WHERE groupID = g.groupID AND triggerSource = 'RESPONSE') AS lastResponseID
+     FROM ActuatorGroup g
+     JOIN actuator a ON a.actuatorID = g.actuatorID
+     LEFT JOIN location loc ON loc.locationID = g.locationID
+     LEFT JOIN device d ON d.deviceID = a.deviceID
+     LEFT JOIN devicestatus st ON st.deviceID = a.deviceID
+     LEFT JOIN actuatorlog ll ON ll.actionID = (
+       SELECT MAX(actionID) FROM actuatorlog
+       WHERE groupID = g.groupID AND triggerSource IN ('SYSTEM', 'RESPONSE')
      )
-     ORDER BY a.actuatorID`
+     LEFT JOIN actuatorlog lc ON lc.actionID = (
+       SELECT MAX(actionID) FROM actuatorlog
+       WHERE groupID = g.groupID AND triggerSource IN ('MANUAL', 'AUTOMATION')
+     )
+     LEFT JOIN actuatorlog lr ON lr.actionID = (
+       SELECT MIN(actionID) FROM actuatorlog WHERE responseTo = lc.actionID
+     )
+     ORDER BY g.groupID`
   );
 
   res.json({
     serverEpochMs: Date.now(),
     actuators: rows.map(r => ({
       ...r,
-      // A Pi whose agent has never checked in has no DeviceStatus row, so the
+      // A Pi whose agent has never checked in has no devicestatus row, so the
       // LEFT JOIN gives NULL. UNKNOWN is the honest reading and matches the
       // column's own default - the frontend treats anything that is not ONLINE
       // as "state unknown".
       status: r.status || 'IDLE',
       connectionStatus: r.connectionStatus || 'UNKNOWN',
-      statusUpdatedAtMs: toEpochMs(r.statusUpdatedAt)
+      statusUpdatedAtMs: toEpochMs(r.statusUpdatedAt),
+      lastCommandAtMs: toEpochMs(r.lastCommandAt),
+      lastCommandRanAtMs: toEpochMs(r.lastCommandRanAt)
     }))
   });
 

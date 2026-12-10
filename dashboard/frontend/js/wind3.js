@@ -28,7 +28,7 @@ async function loadData() {
   allData = allData.filter(d => d.windspeed !== null)
 
   const sensors = sensorListOf(allData)
-  const key = sensors.map(s => s.sensorID).join(",")
+  const key = sensors.map(s => s.groupID).join(",")
 
   if (key !== sensorKey) {
     sensorKey = key
@@ -197,7 +197,7 @@ function roseLayout(count) {
 // deployment, so that merge was invisible until a second one arrived.
 //
 // The sensor colour rule reaches this page through the title and the checkbox
-// swatch (AI Assistant/SENSOR_COLORS.md); the petals stay speed-coloured.
+// swatch (docs/plans/SENSOR_COLORS.md); the petals stay speed-coloured.
 //
 // Every rose shares ONE ECharts instance rather than one instance each, so the
 // speed legend is shared and hiding a band hides it on all of them.
@@ -210,9 +210,9 @@ function buildRoseChart() {
   const selected = getSelectedSensors()
 
   // allData is already filtered to rows carrying wind, so this is the ticked
-  // sensors that actually report it - in sensorID order, so the roses do not
+  // places that actually report it - in groupID order, so the roses do not
   // swap places when a sensor's first reading of the window lands late.
-  const sensors = sensorListOf(allData).filter(s => selected.includes(s.sensorID))
+  const sensors = sensorListOf(allData).filter(s => selected.includes(s.groupID))
 
   if (sensors.length === 0) {
     echart.clear()
@@ -221,7 +221,7 @@ function buildRoseChart() {
 
   const roses = sensors.map(sensor => ({
     sensor,
-    matrix: roseMatrix(allData.filter(d => Number(d.sensorID) === sensor.sensorID))
+    matrix: roseMatrix(allData.filter(d => Number(d.groupID) === sensor.groupID))
   }))
 
   // ONE radius scale across every rose. Left to themselves each rose scales to
@@ -273,7 +273,7 @@ function buildRoseChart() {
         polarIndex: i,
         // Stack name per rose: one shared name stacks every sensor's petals
         // into whichever rose drew first.
-        stack: `wind${rose.sensor.sensorID}`,
+        stack: `wind${rose.sensor.groupID}`,
         data: rose.matrix[b],
         barWidth: `${DIR_STEP * 0.5}deg`,
         itemStyle: {
@@ -311,7 +311,7 @@ function buildRoseChart() {
         top: `${c.titleTop}%`,
         textAlign: "center",
         textStyle: {
-          color: sensorColor(rose.sensor.sensorID),
+          color: sensorColor(rose.sensor.groupID),
           fontSize: 13,
           fontWeight: "normal"
         }

@@ -47,7 +47,7 @@ async function resolveDeviceIDByUUID(deviceUUID) {
   if (cached !== undefined) return cached
 
   const [rows] = await pool.execute(
-    'SELECT deviceID FROM Device WHERE deviceUUID = ?',
+    'SELECT deviceID FROM device WHERE deviceUUID = ?',
     [deviceUUID]
   )
 
@@ -63,7 +63,7 @@ async function resolveDeviceID(sensorID) {
   if (cached !== undefined) return cached
 
   const [rows] = await pool.execute(
-    'SELECT deviceID FROM Sensor WHERE sensorID = ?',
+    'SELECT deviceID FROM sensor WHERE sensorID = ?',
     [sensorID]
   )
 
@@ -74,7 +74,7 @@ async function resolveDeviceID(sensorID) {
 
 async function logDeviceEvent({ deviceID, eventType, occurredAtMs, bootID, source, detail }) {
   const [result] = await pool.execute(
-    `INSERT INTO DeviceEvent (deviceID, eventType, occurredAt, bootID, source, detail)
+    `INSERT INTO deviceevent (deviceID, eventType, occurredAt, bootID, source, detail)
      VALUES (?, ?, ?, ?, ?, ?)`,
     [
       deviceID ?? null,
@@ -98,14 +98,14 @@ async function openSession(deviceID, bootID, startedAtMs, previousEndMs) {
   // watchdog noticed it had gone. Close it at its last proof of life; accuracy
   // is UNKNOWN because nothing observed the actual power-off.
   await pool.execute(
-    `UPDATE DeviceSession
+    `UPDATE devicesession
      SET endedAt = ?, endReason = 'POWER_LOSS', endAccuracy = 'UNKNOWN'
      WHERE deviceID = ? AND endedAt IS NULL AND (bootID IS NULL OR bootID <> ?)`,
     [toSqlDateTime(previousEndMs ?? startedAtMs), deviceID, bootID]
   )
 
   await pool.execute(
-    `INSERT INTO DeviceSession (deviceID, bootID, startedAt)
+    `INSERT INTO devicesession (deviceID, bootID, startedAt)
      VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE sessionID = sessionID`,
     [deviceID, bootID, toSqlDateTime(startedAtMs)]
@@ -116,7 +116,7 @@ async function openSession(deviceID, bootID, startedAtMs, previousEndMs) {
  *  precise one - see databaseChanges.md. */
 async function closeSession(deviceID, endedAtMs, endReason, endAccuracy) {
   await pool.execute(
-    `UPDATE DeviceSession
+    `UPDATE devicesession
      SET endedAt = ?, endReason = ?, endAccuracy = ?
      WHERE deviceID = ? AND endedAt IS NULL`,
     [toSqlDateTime(endedAtMs), endReason, endAccuracy, deviceID]
@@ -139,7 +139,7 @@ async function reopenSession(deviceID, bootID) {
   if (!bootID) return false
 
   const [result] = await pool.execute(
-    `UPDATE DeviceSession
+    `UPDATE devicesession
      SET endedAt = NULL, endReason = NULL, endAccuracy = NULL
      WHERE deviceID = ? AND bootID = ? AND endedAt IS NOT NULL`,
     [deviceID, bootID]
@@ -165,7 +165,7 @@ async function markSeen(deviceID, { nowMs, bootID, uptimeSeconds, source, detail
   // Snapshot taken BEFORE the upsert below - the transition checks and the
   // session close both need the previous state, not the one we are writing.
   const [rows] = await pool.execute(
-    'SELECT bootID, connectionStatus, lastHeartbeat FROM DeviceStatus WHERE deviceID = ?',
+    'SELECT bootID, connectionStatus, lastHeartbeat FROM devicestatus WHERE deviceID = ?',
     [deviceID]
   )
   const previous = rows[0] || null
@@ -186,21 +186,21 @@ async function markSeen(deviceID, { nowMs, bootID, uptimeSeconds, source, detail
   // deprecation warnings in the server log. Needs 8.0.19+, the release the
   // row-alias syntax arrived in.
   //
-  // The target columns are qualified (DeviceStatus.bootID) so it stays obvious
+  // The target columns are qualified (devicestatus.bootID) so it stays obvious
   // which side of the upsert each half of the COALESCE comes from.
   await pool.execute(
-    `INSERT INTO DeviceStatus
+    `INSERT INTO devicestatus
        (deviceID, lastHeartbeat, bootID, bootAt, connectionStatus,
         lastSyncAt, lastSyncOffsetMs, lastSyncRttMs)
      VALUES (?, ?, ?, ?, 'ONLINE', ?, ?, ?) AS incoming
      ON DUPLICATE KEY UPDATE
        lastHeartbeat = incoming.lastHeartbeat,
-       bootID = COALESCE(incoming.bootID, DeviceStatus.bootID),
-       bootAt = COALESCE(incoming.bootAt, DeviceStatus.bootAt),
+       bootID = COALESCE(incoming.bootID, devicestatus.bootID),
+       bootAt = COALESCE(incoming.bootAt, devicestatus.bootAt),
        connectionStatus = 'ONLINE',
-       lastSyncAt = COALESCE(incoming.lastSyncAt, DeviceStatus.lastSyncAt),
-       lastSyncOffsetMs = COALESCE(incoming.lastSyncOffsetMs, DeviceStatus.lastSyncOffsetMs),
-       lastSyncRttMs = COALESCE(incoming.lastSyncRttMs, DeviceStatus.lastSyncRttMs)`,
+       lastSyncAt = COALESCE(incoming.lastSyncAt, devicestatus.lastSyncAt),
+       lastSyncOffsetMs = COALESCE(incoming.lastSyncOffsetMs, devicestatus.lastSyncOffsetMs),
+       lastSyncRttMs = COALESCE(incoming.lastSyncRttMs, devicestatus.lastSyncRttMs)`,
     [
       deviceID,
       toSqlDateTime(seenAt),
@@ -257,7 +257,7 @@ async function markSeen(deviceID, { nowMs, bootID, uptimeSeconds, source, detail
 //
 // It is gone. Liveness has exactly one writer now - the device agent - so an
 // upload says nothing about whether the box is up, and the upload path is that
-// much shorter for it. See AI Assistant/deviceAgentPlan.md §0.
+// much shorter for it. See docs/plans/deviceAgentPlan.md §0.
 
 
 // ===========================================================================
@@ -320,7 +320,7 @@ async function runLivenessWatchdog({ table, keyColumn, extraColumns = [], onOffl
 
 function runOfflineWatchdog() {
   return runLivenessWatchdog({
-    table: 'DeviceStatus',
+    table: 'devicestatus',
     keyColumn: 'deviceID',
     extraColumns: ['bootID'],
     onOffline: async (row, lastSeenMs) => {

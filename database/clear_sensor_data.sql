@@ -1,108 +1,118 @@
 -- ============================================================================
--- Clear collected sensor data
+-- Clear collected sensor data   (V4)
 --
---     mysql -u seniordashboard -p <your_database> < database/clear_sensor_data.sql
+--     mysql -u seniordashboard -p sensor_dashboard_v4 < database/clear_sensor_data.sql
 --
--- AS WRITTEN, this deletes readings only (level 1). Sensors keep their IDs and
--- the Pis keep working. Levels 2 and 3 are commented out - running this file
--- blind does the least damage on purpose, and the wider resets have to be
--- uncommented deliberately.
+-- AS WRITTEN, this deletes readings only (level 1). Places, sensors and their
+-- IDs all stay, and the Pis keep working. Levels 2 and 3 are commented out -
+-- running this file blind does the least damage on purpose, and the wider
+-- resets have to be uncommented deliberately.
 --
 -- BACK UP FIRST if the rows might matter:
---     mysqldump -u root -p <your_database> SensorLog > sensorlog_backup.sql
+--     mysqldump -u root -p sensor_dashboard_v4 sensorRecord > sensorrecord_backup.sql
 --
--- STOP THE PIs BEFORE LEVEL 2 OR 3. BackendClient caches sensorID in memory
--- and only re-registers when it is None, so deleting the row under a running
--- Pi makes every upload fail with a foreign-key error until it is restarted.
--- It does not recover on its own. Level 1 is safe with the Pis running,
--- because sensorID still exists.
+-- STOP THE PIs BEFORE LEVEL 2 OR 3. A sensor Pi whose sensorID has gone gets
+-- a 409 and re-registers by itself, but the batch it was sending waits for the
+-- next upload, and a running Pi refills the tables while you are still looking
+-- at them. Level 1 is safe with the Pis running.
 --
---     sudo systemctl stop sensor-dht22
+--     sudo systemctl stop "sensor@*"
 --     ...run this...
---     sudo systemctl start sensor-dht22
+--     sudo systemctl start "sensor@*"
 --
--- Actuators are untouched by every level here - Actuator has no foreign key
--- to Device, so the mist maker and the fan keep their IDs and their history.
+-- Actuators are untouched by levels 1 and 2. Level 3 deletes devices, and an
+-- actuator Pi is a device too - see there.
 -- ============================================================================
 
 
 SELECT '--- before ---' AS '';
 
-SELECT 'SensorLog' AS table_, COUNT(*) AS rows_ FROM SensorLog
-UNION ALL SELECT 'Sensor',        COUNT(*) FROM Sensor
-UNION ALL SELECT 'Device',        COUNT(*) FROM Device
-UNION ALL SELECT 'DeviceEvent',   COUNT(*) FROM DeviceEvent
-UNION ALL SELECT 'DeviceSession', COUNT(*) FROM DeviceSession
-UNION ALL SELECT 'DeviceStatus',  COUNT(*) FROM DeviceStatus
-UNION ALL SELECT 'ErrorLog',      COUNT(*) FROM ErrorLog;
+SELECT 'sensorRecord' AS table_, COUNT(*) AS rows_ FROM sensorRecord
+UNION ALL SELECT 'SensorGroup',   COUNT(*) FROM SensorGroup
+UNION ALL SELECT 'GroupHistory',  COUNT(*) FROM GroupHistory
+UNION ALL SELECT 'sensor',        COUNT(*) FROM sensor
+UNION ALL SELECT 'device',        COUNT(*) FROM device
+UNION ALL SELECT 'deviceevent',   COUNT(*) FROM deviceevent
+UNION ALL SELECT 'devicesession', COUNT(*) FROM devicesession
+UNION ALL SELECT 'devicestatus',  COUNT(*) FROM devicestatus
+UNION ALL SELECT 'errorlog',      COUNT(*) FROM errorlog;
 
 
 -- ----------------------------------------------------------------------------
 -- LEVEL 1 - readings only  (active)
 --
--- Sensors, devices and their registration history all survive. Charts go empty
--- and nothing has to be restarted.
+-- Places, sensors, devices and their history all survive. Charts go empty and
+-- nothing has to be restarted.
 --
 -- DELETE rather than TRUNCATE because TRUNCATE needs the DROP privilege, which
--- the app user does not have. The trade-off is that logID keeps counting from
--- where it was; see the note at the bottom if you want it reset.
+-- the app user does not have. recordID keeps counting from where it was; see
+-- the note at the bottom if you want it reset.
 -- ----------------------------------------------------------------------------
 
-DELETE FROM SensorLog;
+DELETE FROM sensorRecord;
 
 
 -- ----------------------------------------------------------------------------
--- LEVEL 2 - readings and sensor registrations
+-- LEVEL 2 - places and sensor registrations as well
 --
--- Cascades to SensorLog and SensorOffset. Sensors re-register on next contact
--- and get NEW sensorIDs. ErrorLog.sensorID is SET NULL rather than cascaded,
--- so error rows survive as orphans - deliberate, an error is worth keeping
--- even once the sensor that raised it is gone.
+-- Deleting a sensor cascades to the place it is fitted at (SensorGroup), and
+-- from there to that place's readings and history. errorlog.groupID is SET
+-- NULL rather than cascaded, so error rows survive without a place -
+-- deliberate, an error is worth keeping even once its place is gone.
+--
+-- Sensors re-register on next contact and get NEW sensorIDs and NEW
+-- groupIDs, so every place changes colour on the dashboard.
 --
 -- Uncomment to use. Stop the Pis first.
 -- ----------------------------------------------------------------------------
 
--- DELETE FROM Sensor;
+-- DELETE FROM SensorGroup;
+-- DELETE FROM sensor;
 
 
 -- ----------------------------------------------------------------------------
 -- LEVEL 3 - full device reset
 --
--- Cascades through Sensor to SensorLog, plus DeviceEvent, DeviceSession and
--- DeviceStatus. Each Pi re-registers from its existing device_uuid.txt and
--- starts a fresh identity with a new deviceID.
+-- Cascades through sensor, actuator and both kinds of group to every reading
+-- and every actuator log row, plus deviceevent, devicesession, devicestatus
+-- and deviceOSHistory. Each Pi re-registers from its existing device_uuid.txt
+-- with a new deviceID. Actuator Pis included: remove mist_state.json and
+-- fan_state.json before restarting them, or the new log's low actionIDs read
+-- as commands they have already run.
 --
--- Location and SensorType are NOT touched. They are lookup tables, they are
--- reused on re-registration, and clearing them would only churn the IDs.
+-- location is NOT touched. It is a lookup table, reused on re-registration,
+-- and clearing it would only churn the IDs.
 --
 -- Uncomment to use. Stop the Pis first.
 -- ----------------------------------------------------------------------------
 
--- DELETE FROM Device;
+-- DELETE FROM device;
 
 
 SELECT '--- after ---' AS '';
 
-SELECT 'SensorLog' AS table_, COUNT(*) AS rows_ FROM SensorLog
-UNION ALL SELECT 'Sensor',        COUNT(*) FROM Sensor
-UNION ALL SELECT 'Device',        COUNT(*) FROM Device
-UNION ALL SELECT 'DeviceEvent',   COUNT(*) FROM DeviceEvent
-UNION ALL SELECT 'DeviceSession', COUNT(*) FROM DeviceSession
-UNION ALL SELECT 'DeviceStatus',  COUNT(*) FROM DeviceStatus
-UNION ALL SELECT 'ErrorLog',      COUNT(*) FROM ErrorLog;
+SELECT 'sensorRecord' AS table_, COUNT(*) AS rows_ FROM sensorRecord
+UNION ALL SELECT 'SensorGroup',   COUNT(*) FROM SensorGroup
+UNION ALL SELECT 'GroupHistory',  COUNT(*) FROM GroupHistory
+UNION ALL SELECT 'sensor',        COUNT(*) FROM sensor
+UNION ALL SELECT 'device',        COUNT(*) FROM device
+UNION ALL SELECT 'deviceevent',   COUNT(*) FROM deviceevent
+UNION ALL SELECT 'devicesession', COUNT(*) FROM devicesession
+UNION ALL SELECT 'devicestatus',  COUNT(*) FROM devicestatus
+UNION ALL SELECT 'errorlog',      COUNT(*) FROM errorlog;
 
 
 -- ----------------------------------------------------------------------------
--- Resetting the auto-increment counters
+-- Resetting the auto-increment counter
 --
 -- Only worth doing on an empty table, and only as root - TRUNCATE and
 -- ALTER ... AUTO_INCREMENT both need privileges the app user does not have.
--- Cosmetic: nothing in the schema or the code cares whether logID starts at 1.
+-- Cosmetic: nothing cares whether recordID starts at 1.
 --
---     TRUNCATE TABLE SensorLog;                  -- instead of the DELETE above
---     ALTER TABLE SensorLog AUTO_INCREMENT = 1;  -- after a DELETE
+--     TRUNCATE TABLE sensorRecord;                  -- instead of the DELETE above
+--     ALTER TABLE sensorRecord AUTO_INCREMENT = 1;  -- after a DELETE
 --
--- TRUNCATE works on SensorLog because no table has a foreign key pointing AT
--- it. It would fail on Sensor or Device for exactly that reason, so levels 2
--- and 3 have to stay DELETEs.
+-- TRUNCATE works on sensorRecord because no table has a foreign key pointing
+-- AT it. It would fail on sensor or device for exactly that reason, so levels
+-- 2 and 3 have to stay DELETEs.
 -- ----------------------------------------------------------------------------

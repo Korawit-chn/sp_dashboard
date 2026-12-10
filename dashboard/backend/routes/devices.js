@@ -109,7 +109,7 @@ router.post('/deviceEvent', asyncRoute(async (req, res) => {
 
   if (eventType === 'SHUTDOWN' && deviceID != null) {
     await pool.execute(
-      `UPDATE DeviceStatus SET connectionStatus = 'OFFLINE' WHERE deviceID = ?`,
+      `UPDATE devicestatus SET connectionStatus = 'OFFLINE' WHERE deviceID = ?`,
       [deviceID]
     );
     // A clean stop is the one case where the end time is exact rather than
@@ -127,7 +127,7 @@ router.get('/devices', asyncRoute(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT dev.deviceID,
             dev.deviceUUID,
-            dev.hostname,
+            dev.devicename,
             dev.description,
             st.connectionStatus,
             st.lastHeartbeat,
@@ -137,17 +137,19 @@ router.get('/devices', asyncRoute(async (req, res) => {
             st.lastSyncOffsetMs,
             st.lastSyncRttMs,
             TIMESTAMPDIFF(SECOND, st.lastHeartbeat, NOW(6)) AS secondsSinceLastSeen
-     FROM Device dev
-     LEFT JOIN DeviceStatus st ON st.deviceID = dev.deviceID
+     FROM device dev
+     LEFT JOIN devicestatus st ON st.deviceID = dev.deviceID
      ORDER BY dev.deviceID`
   );
 
+  // The sensors each Pi has fitted at a place right now. A sensor that was
+  // swapped out stays in the database but is no longer on any Pi's list.
   const [sensors] = await pool.query(
     `SELECT s.sensorID, s.deviceID, s.sensorDescription,
-            t.sensorType, loc.locationName
-     FROM Sensor s
-     LEFT JOIN SensorType t ON t.typeID = s.typeID
-     LEFT JOIN Location loc ON loc.locationID = s.locationID
+            s.type AS sensorType, g.groupID, loc.locationName
+     FROM sensor s
+     JOIN SensorGroup g ON g.sensorID = s.sensorID
+     LEFT JOIN location loc ON loc.locationID = g.locationID
      ORDER BY s.sensorID`
   );
 
@@ -156,6 +158,7 @@ router.get('/devices', asyncRoute(async (req, res) => {
     if (!sensorsByDevice.has(s.deviceID)) sensorsByDevice.set(s.deviceID, []);
     sensorsByDevice.get(s.deviceID).push({
       sensorID: s.sensorID,
+      groupID: s.groupID,
       sensorType: s.sensorType,
       locationName: s.locationName,
       sensorDescription: s.sensorDescription
@@ -195,9 +198,9 @@ router.get('/deviceEvents', asyncRoute(async (req, res) => {
   let query = `
     SELECT e.eventID, e.deviceID, e.eventType, e.occurredAt, e.detectedAt,
            e.bootID, e.source, e.detail,
-           dev.deviceUUID, dev.hostname
-    FROM DeviceEvent e
-    LEFT JOIN Device dev ON dev.deviceID = e.deviceID
+           dev.deviceUUID, dev.devicename
+    FROM deviceevent e
+    LEFT JOIN device dev ON dev.deviceID = e.deviceID
     WHERE 1=1
   `;
   const params = [];

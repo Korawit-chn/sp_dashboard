@@ -7,12 +7,29 @@ const router = express.Router()
 
 const { pool } = require('../db')
 const { toSqlDateTime, toEpochMs, toInt, findOrCreate, asyncRoute } = require('../helpers')
+const { SENSOR, registerInGroup, currentGroupOf, currentGroupsOf } = require('../groups')
 const {
   TIME_CONFIDENCE,
   MAX_BATCH_ROWS,
   DEFAULT_LOG_HOURS,
   MAX_LOG_HOURS
 } = require('../config')
+
+// The answer to an upload carrying a sensorID that is not fitted at any place:
+// swapped out, or from a database that has since been rebuilt. 409 is
+// load-bearing. client.py treats any other non-200 as "retry these same rows
+// unchanged", which would jam its queue for good; a 409 makes it drop the
+// stale ID, register again and re-send the cached rows under the new one.
+// Same reply the foreign-key handler in server.js gives.
+function unknownSensor(res, sensorID) {
+  console.warn(`upload from sensorID ${sensorID}, which is not fitted at any place`)
+
+  return res.status(409).json({
+    success: false,
+    message: 'unknown sensorID or actuatorID - re-register and retry',
+    error: 'unknown reference'
+  })
+}
 
 router.post('/registerSensor', asyncRoute(async (req, res) => {
   const {
@@ -29,93 +46,34 @@ router.post('/registerSensor', asyncRoute(async (req, res) => {
     });
   }
 
-  // Device, SensorType and Location are all find-or-create by a unique name.
-  // This used to be three hand-written blocks - an upsert for Device (with a
-  // comment explaining that a SELECT-then-INSERT would race between two sensors
-  // on the same Pi) and then the racy SELECT-then-INSERT for the other two.
-  // findOrCreate() is the upsert, so all three are now safe the same way.
-  //
-  // A Pi is not a sensor: one device owns several Sensor rows, so the on/off
-  // tables key on deviceID.
-  const deviceID   = await findOrCreate('Device', 'deviceUUID', 'deviceID', deviceUUID);
-  const typeID     = await findOrCreate('SensorType', 'sensorType', 'typeID', sensorType);
-  const locationID = await findOrCreate('Location', 'locationName', 'locationID', locationName);
+  // device and location are find-or-create by a unique name, as an upsert so
+  // two sensors on one Pi registering at the same instant cannot race.
+  const deviceID   = await findOrCreate('device', 'deviceUUID', 'deviceID', deviceUUID);
+  const locationID = await findOrCreate('location', 'locationName', 'locationID', locationName);
 
-  // ======================================
-  // Check Existing Sensor
-  // Device + Type + Location
-  // ======================================
-
-  const [existingSensor] = await pool.execute(
-    `
-    SELECT sensorID
-    FROM Sensor
-    WHERE deviceID = ?
-    AND typeID = ?
-    AND locationID = ?
-    `,
-    [
-      deviceID,
-      typeID,
-      locationID
-    ]
-  );
-
-  if (existingSensor.length > 0) {
-
-    return res.status(200).json({
-      success: true,
-      sensorID: existingSensor[0].sensorID,
-      deviceID,
-      existing: true
-    });
-
-  }
-
-  // ======================
-  // Create New Sensor
-  // ======================
-
-  const [sensorResult] = await pool.execute(
-    `
-    INSERT INTO Sensor (
-      deviceID,
-      typeID,
-      locationID
-    )
-    VALUES (?, ?, ?)
-    `,
-    [
-      deviceID,
-      typeID,
-      locationID
-    ]
-  );
-
-  return res.status(201).json({
-    success: true,
-    sensorID: sensorResult.insertId,
+  // The hardware and the place it fills - see groups.js. The Pi keeps
+  // receiving its sensorID and stamping it on uploads; the backend maps it to
+  // the place.
+  const { hwID, groupID, outcome } = await registerInGroup(SENSOR, {
     deviceID,
-    existing: false
+    type: sensorType,
+    locationID
+  });
+
+  return res.status(outcome === 'existing' ? 200 : 201).json({
+    success: true,
+    sensorID: hwID,
+    groupID,
+    deviceID,
+    existing: outcome === 'existing',
+    swapped: outcome === 'swapped'
   });
 
 }));
-// GET logs for last X hours
-// router.get('/logs', async (req, res) => {
-//   const hours = req.query.hours || 2
 
-//   const [rows] = await pool.query(`
-//     SELECT s.sensorID, s.sensorType, s.sensorLocation,
-//            l.datetime, l.temperature, l.humidity, l.windspeed, l.VPD
-//     FROM SensorLog l
-//     JOIN Sensor s ON s.sensorID = l.sensorID
-//     WHERE l.datetime >= NOW() - INTERVAL ? HOUR
-//     ORDER BY l.datetime
-//   `, [hours])
-
-//   res.json(rows)
-// })
-
+// Readings for a time window, one series per PLACE (groupID). A place keeps
+// its groupID when its sensor is swapped, so its chart line does not break.
+// sensorID / sensorType / sensorDescription are the hardware fitted there now.
 router.get('/logs', asyncRoute(async (req, res) => {
   const { start, end, instrumentation } = req.query
 
@@ -132,9 +90,10 @@ router.get('/logs', asyncRoute(async (req, res) => {
     : ''
 
   let query = `
-    SELECT s.sensorID,
+    SELECT l.groupID,
+           s.sensorID,
            s.sensorDescription,
-           t.sensorType,
+           s.type AS sensorType,
            loc.locationName,
            l.datetime,
            l.temperature,
@@ -142,10 +101,10 @@ router.get('/logs', asyncRoute(async (req, res) => {
            l.windspeed,
            l.windDirection,
            l.VPD${extraColumns}
-    FROM SensorLog l
-    JOIN Sensor s ON s.sensorID = l.sensorID
-    LEFT JOIN SensorType t ON s.typeID = t.typeID
-    LEFT JOIN Location loc ON s.locationID = loc.locationID
+    FROM sensorRecord l
+    JOIN SensorGroup g ON g.groupID = l.groupID
+    JOIN sensor s ON s.sensorID = g.sensorID
+    LEFT JOIN location loc ON loc.locationID = g.locationID
     WHERE 1=1
   `
   const params = []
@@ -224,16 +183,24 @@ router.post('/ErrorLog', asyncRoute(async (req, res) => {
     ? req.body.timeConfidence
     : 'UNKNOWN';
 
+  // The Pi names its sensor; the error belongs to the place it is fitted at.
+  // A sensor fitted nowhere still gets its error recorded, unlinked, with the
+  // ID kept in the text so it can be traced.
+  const groupID = await currentGroupOf(SENSOR, toInt(sensorID));
+  const message = groupID == null && sensorID != null
+    ? `${errorMessage} (from unknown sensorID ${sensorID})`
+    : errorMessage;
+
   const sql = `
-    INSERT INTO ErrorLog
-      (sensorID, errorType, errorMessage, severity, occurredAt, timeConfidence)
+    INSERT INTO errorlog
+      (groupID, errorType, errorMessage, severity, occurredAt, timeConfidence)
     VALUES (?, ?, ?, ?, ?, ?)
   `;
 
   const [result] = await pool.execute(sql, [
-    sensorID || null,
+    groupID,
     errorType || 'UNKNOWN',
-    errorMessage,
+    message,
     severity || 'LOW',
     occurredAtMs == null ? null : toSqlDateTime(occurredAtMs),
     confidence
@@ -248,35 +215,44 @@ router.post('/ErrorLog', asyncRoute(async (req, res) => {
 
 
 // ===========================================================================
-// SENSOR LOG INSERTS
+// SENSOR RECORD INSERTS
 //
 // One shared column list for the single-row and batch routes so the
 // instrumentation fields (timeSyncPlan.md §5) cannot drift between them.
+//
+// The Pi sends its sensorID. The FIRST column is the place that sensor is
+// fitted at, looked up once per request (see withGroup()), so the Pi needed no
+// change for V4.
 // ===========================================================================
 
 const SENSORLOG_COLUMNS = [
-  'sensorID', 'datetime', 'temperature', 'humidity', 'windspeed', 'windDirection', 'VPD',
+  'groupID', 'datetime', 'temperature', 'humidity', 'windspeed', 'windDirection', 'VPD',
   'timeConfidence', 'readLatencyMs', 'tickJitterMs', 'queueDelayMs', 'syncRttMs'
 ];
 
 const SENSORLOG_PLACEHOLDERS = `(${SENSORLOG_COLUMNS.map(() => '?').join(', ')})`;
 
 const SENSORLOG_INSERT_PREFIX =
-  `INSERT INTO SensorLog (${SENSORLOG_COLUMNS.join(', ')}) VALUES `;
+  `INSERT INTO sensorRecord (${SENSORLOG_COLUMNS.join(', ')}) VALUES `;
 
-// Ticks are deterministic, so UNIQUE (sensorID, datetime) makes upload retries
+// Ticks are deterministic, so UNIQUE (groupID, datetime) makes upload retries
 // exactly-once. This no-op update is what keeps that from throwing: the Pi's
 // flush loop only advances a row on a 200 and stops on anything else, so a 500
 // here would wedge that Pi's entire queue behind one duplicate - forever.
 //
-// The no-op is on sensorID, NOT on logID. Assigning to the AUTO_INCREMENT
+// The no-op is on groupID, NOT on recordID. Assigning to the AUTO_INCREMENT
 // column here makes MySQL reject the whole statement with errno 1869,
 // ER_AUTO_INCREMENT_CONFLICT ("Auto-increment value in UPDATE conflicts with
 // internally generated values") as soon as the insert carries more than one
 // row - so the single-row routes worked and every batch failed.
-const SENSORLOG_INSERT_SUFFIX = ' ON DUPLICATE KEY UPDATE sensorID = sensorID';
+const SENSORLOG_INSERT_SUFFIX = ' ON DUPLICATE KEY UPDATE groupID = groupID';
 
-// Bounds taken straight from the SensorLog column types. A value outside them
+/** mapSensorLogRow() values, with the row's sensorID replaced by its place. */
+function withGroup(values, groupID) {
+  return [groupID, ...values.slice(1)];
+}
+
+// Bounds taken straight from the sensorRecord column types. A value outside them
 // is rejected by MySQL under STRICT_TRANS_TABLES (confirmed in sql_mode on the
 // 8.0.45 server), and because a batch is ONE multi-row INSERT, a single bad
 // value takes all 500 rows of that statement with it.
@@ -337,7 +313,7 @@ function datetimeFault(time) {
  * Maps a request body row onto SENSORLOG_COLUMNS.
  *
  * Returns `{ values }` for a row that can be stored, or `{ fault }` naming the
- * first thing wrong with it. The fault text goes into ErrorLog, so it has to
+ * first thing wrong with it. The fault text goes into errorlog, so it has to
  * say which field and what the value was - "invalid row", read six hours
  * later, does not tell you which sensor is misbehaving.
  */
@@ -389,7 +365,7 @@ function mapSensorLogRow(row) {
 // A refused row is DISCARDED - it can never be stored, so keeping it would
 // wedge the queue it sits in. Discarding it silently would mean a sensor could
 // degrade for a week with nothing to show for it, so it is recorded in
-// ErrorLog first and only then dropped from SensorLog.
+// errorlog first and only then dropped from sensorRecord.
 // ===========================================================================
 
 const DATA_CORRUPT = 'data corrupt';
@@ -433,32 +409,21 @@ async function logCorruptRow({ sensorID, fault, time, timeConfidence }) {
 
   const message = badTime ? `${fault} (raw time ${JSON.stringify(time)})` : fault;
 
-  const sql = `
-    INSERT INTO ErrorLog
-      (sensorID, errorType, errorMessage, severity, occurredAt, timeConfidence)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `;
-
   try {
-    await pool.execute(sql,
-      [sensorID ?? null, DATA_CORRUPT, message, 'MEDIUM', occurredAt, confidence]);
-    return;
-  } catch (err) {
-    // ErrorLog.sensorID carries the same foreign key SensorLog does, so a row
-    // from a rebuilt database fails here for the reason it failed there. The
-    // reading is still worth recording; only the link to a sensor is not.
-    if (err.errno !== 1452 && err.errno !== 1216) {
-      console.error('ErrorLog write failed:', err.code || err.message);
-      return;
-    }
-  }
+    // A row from a sensor fitted nowhere (swapped out, or an ID from a rebuilt
+    // database) is still worth recording; only the link to a place is not.
+    const groupID = await currentGroupOf(SENSOR, toInt(sensorID));
+    const text = groupID == null
+      ? `${message} (from unknown sensorID ${sensorID})`
+      : message;
 
-  try {
-    await pool.execute(sql,
-      [null, DATA_CORRUPT, `${message} (from unknown sensorID ${sensorID})`,
-       'MEDIUM', occurredAt, confidence]);
+    await pool.execute(
+      `INSERT INTO errorlog
+         (groupID, errorType, errorMessage, severity, occurredAt, timeConfidence)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [groupID, DATA_CORRUPT, text, 'MEDIUM', occurredAt, confidence]);
   } catch (err) {
-    console.error('ErrorLog write failed:', err.code || err.message);
+    console.error('errorlog write failed:', err.code || err.message);
   }
 }
 
@@ -496,7 +461,7 @@ function singleRowUpload(label, requiredFields) {
       // ANY non-200 and leaves the row unretired, so a 400 on a row that can
       // never succeed is retried unchanged forever and wedges that queue. The
       // reading is refused either way - `rejected` is how the Pi is told, and
-      // ErrorLog above is where the evidence lives.
+      // errorlog above is where the evidence lives.
       return res.status(200).json({
         success: true,
         rejected: true,
@@ -505,9 +470,12 @@ function singleRowUpload(label, requiredFields) {
       });
     }
 
+    const groupID = await currentGroupOf(SENSOR, toInt(req.body.sensorID));
+    if (groupID == null) return unknownSensor(res, req.body.sensorID);
+
     const [result] = await pool.execute(
       SENSORLOG_INSERT_PREFIX + SENSORLOG_PLACEHOLDERS + SENSORLOG_INSERT_SUFFIX,
-      mapped.values
+      withGroup(mapped.values, groupID)
     );
 
     res.status(200).json({
@@ -549,7 +517,7 @@ router.post('/sensorLogBatch', asyncRoute(async (req, res) => {
 
   const accepted = [];   // { index, values, row } for rows that can be stored
   const rejected = [];   // indices into `rows`, which is what the Pi reads
-  const corrupt = [];    // rows to record in ErrorLog before they are dropped
+  const corrupt = [];    // rows to record in errorlog before they are dropped
 
   rows.forEach((row, i) => {
     const mapped = mapSensorLogRow(row);
@@ -567,6 +535,18 @@ router.post('/sensorLogBatch', asyncRoute(async (req, res) => {
 
     accepted.push({ index: i, values: mapped.values, row });
   });
+
+  // sensorID -> place, one query for the batch. Any row whose sensor is not
+  // fitted anywhere answers the whole batch with 409, the same as the foreign
+  // key used to: the Pi stamps its CURRENT sensorID on every row it sends, so
+  // after it re-registers the same rows come back under an ID that resolves.
+  const groups = await currentGroupsOf(SENSOR, accepted.map(a => a.row.sensorID));
+
+  for (const entry of accepted) {
+    const groupID = groups.get(Number(entry.row.sensorID));
+    if (groupID == null) return unknownSensor(res, entry.row.sensorID);
+    entry.values = withGroup(entry.values, groupID);
+  }
 
   let stored = 0;
   let firstLogID = null;

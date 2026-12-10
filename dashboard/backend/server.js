@@ -41,7 +41,7 @@ app.use(express.json({ limit: '5mb' }));
 //
 // It looks like a leftover health check. It is not: it is how every Pi finds
 // the backend. pi_common.discovery probes each address in networkList.txt with
-// route "" and takes the first that answers 200 (sensorVPD/client.py,
+// route "" and takes the first that answers 200 (pi_common/client.py,
 // sync_clock.py). Serving the dashboard here instead - or redirecting, which is
 // a 302 - would make every Pi fail to discover a backend that is running fine.
 //

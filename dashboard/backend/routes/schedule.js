@@ -1,5 +1,5 @@
 // ===========================================================================
-// SAMPLING SCHEDULE  (timeSyncPlan.md §5, AI Assistant/samplingIntervalPlan.md)
+// SAMPLING SCHEDULE  (timeSyncPlan.md §5, docs/plans/samplingIntervalPlan.md)
 //
 // Two intervals, stored in one row and validated differently.
 //
@@ -39,7 +39,7 @@ const {
 router.get('/schedule', asyncRoute(async (req, res) => {
   const [rows] = await pool.query(
     `SELECT configID, periodSeconds, sendSeconds, effectiveFrom, active, note, createdAt
-     FROM SamplingConfig
+     FROM samplingconfig
      ORDER BY configID DESC
      LIMIT 1`
   );
@@ -122,11 +122,11 @@ router.post('/schedule', asyncRoute(async (req, res) => {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    await conn.execute('UPDATE SamplingConfig SET active = FALSE WHERE active = TRUE');
+    await conn.execute('UPDATE samplingconfig SET active = FALSE WHERE active = TRUE');
     // Append-only: each change inserts a row so the sampling rate at any past
     // instant stays recoverable when analysing data spanning a change.
     const [result] = await conn.execute(
-      `INSERT INTO SamplingConfig (periodSeconds, sendSeconds, effectiveFrom, active, note)
+      `INSERT INTO samplingconfig (periodSeconds, sendSeconds, effectiveFrom, active, note)
        VALUES (?, ?, ?, TRUE, ?)`,
       [periodSeconds, sendSeconds, effectiveFromMs, req.body.note || null]
     );
@@ -154,7 +154,7 @@ router.post('/schedule', asyncRoute(async (req, res) => {
 // from constants.
 async function currentSendSeconds() {
   const [rows] = await pool.query(
-    'SELECT sendSeconds FROM SamplingConfig ORDER BY configID DESC LIMIT 1'
+    'SELECT sendSeconds FROM samplingconfig ORDER BY configID DESC LIMIT 1'
   );
 
   return rows.length ? rows[0].sendSeconds : DEFAULT_SEND_SECONDS;

@@ -113,7 +113,7 @@ async function applySchedule() {
 // where - not 36 characters of hex. The full UUID stays on the row as a
 // tooltip, for the times you genuinely need to match it to a device_uuid.txt.
 function deviceLabel(d) {
-  if (d.hostname) return d.hostname
+  if (d.devicename) return d.devicename
   if (d.description) return d.description
 
   // Set(): two DHT22s at the same location would otherwise print twice.

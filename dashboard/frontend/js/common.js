@@ -121,11 +121,12 @@ async function loadServerConfig() {
 // query inline in each of its three chart updates; wind3.js already had it as
 // a function. One copy.
 //
-// Returns sensorIDs, not names. The checkbox used to carry the display name and
-// both pages filtered by string, which meant two sensors that both fell through
-// to "unknown" in sensorNameOf() merged into one series - and, worse, that
-// nothing downstream knew a sensor's ID, so the charts had no way to obey the
-// colour rule. The ID is what identifies a sensor; the name is what you show.
+// Returns groupIDs, not names. A series is a PLACE (V4: "the DHT22 in Inside
+// Dome 1"), and its groupID survives the sensor there being swapped, so the
+// line and its colour do. The checkbox used to carry the display name and both
+// pages filtered by string, which merged two series that both fell through to
+// "unknown" in sensorNameOf(). The ID is what identifies a series; the name is
+// what you show.
 function getSelectedSensors() {
   return [...document.querySelectorAll("#checkboxes input:checked")]
     .map(c => Number(c.value))
@@ -142,9 +143,9 @@ function sensorNameOf(row) {
   )
 }
 
-// The sensors present in a set of /api/logs rows, as { sensorID, name }.
+// The places present in a set of /api/logs rows, as { groupID, name }.
 //
-// Sorted by sensorID rather than by first appearance, so the checkbox order is
+// Sorted by groupID rather than by first appearance, so the checkbox order is
 // the same on both pages and does not reshuffle when a quiet sensor's first
 // reading lands later in the window. Colour does not depend on this order - see
 // sensorColors.js - but the reading order of the list should still be stable.
@@ -152,12 +153,12 @@ function sensorListOf(rows) {
   const byId = new Map()
 
   rows.forEach(row => {
-    if (row.sensorID == null) return
-    const id = Number(row.sensorID)
-    if (!byId.has(id)) byId.set(id, { sensorID: id, name: sensorNameOf(row) })
+    if (row.groupID == null) return
+    const id = Number(row.groupID)
+    if (!byId.has(id)) byId.set(id, { groupID: id, name: sensorNameOf(row) })
   })
 
-  return [...byId.values()].sort((a, b) => a.sensorID - b.sensorID)
+  return [...byId.values()].sort((a, b) => a.groupID - b.groupID)
 }
 
 // Both pages built this list with the same loop, so the swatch colour would
@@ -183,7 +184,7 @@ function renderSensorCheckboxes(container, sensors, onChange) {
 
     const input = document.createElement("input")
     input.type = "checkbox"
-    input.value = sensor.sensorID
+    input.value = sensor.groupID
 
     // defaultChecked, not .checked: it sets the `checked` ATTRIBUTE, which is
     // what the hand-written markup here used to carry. With only the property
@@ -191,8 +192,8 @@ function renderSensorCheckboxes(container, sensors, onChange) {
     // own form-state restoration on a reload hands back a different set of
     // ticks than the one that was on screen.
     // A sensor seen before keeps its tick; one that has just appeared starts on.
-    input.defaultChecked = previous.has(sensor.sensorID)
-      ? previous.get(sensor.sensorID)
+    input.defaultChecked = previous.has(sensor.groupID)
+      ? previous.get(sensor.groupID)
       : true
 
     // Same reason, belt and braces: this list is rebuilt from live data, so
@@ -201,7 +202,7 @@ function renderSensorCheckboxes(container, sensors, onChange) {
 
     const swatch = document.createElement("span")
     swatch.className = "sensor-swatch"
-    swatch.style.background = sensorColor(sensor.sensorID)
+    swatch.style.background = sensorColor(sensor.groupID)
 
     label.append(input, swatch, document.createTextNode(sensor.name))
     label.onchange = onChange

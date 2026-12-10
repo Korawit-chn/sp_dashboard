@@ -17,109 +17,24 @@ The project ships as four repos:
 | v1.1.1 | v1.0.0 | v1.0.0 |
 | v1.1.0 | v1.0.0 | v1.0.0 |
 
-# Dashboard
-## Step 0
+# Layout
+
+One working folder, four repos. Each top-level folder is a place the code runs:
+
 ```
-node -v
-npm -v
-mysql --version
+dashboard/          backend (Node, serves the frontend too), frontend, tools/   -> sp_dashboard
+database/           schema, clear scripts, archive/                             -> sp_dashboard
+pi/
+  common/           every Pi: device agent, clock sync, pi_common/, requirements -> sp_piAll
+  sensor/           dht22.py, C5A.py and their configs                          -> sp_piSensor
+  actuator/         mist maker and fan clients and their configs                -> sp_piActuator
+docs/               ERDs, sequence diagrams, design plans (not published)
+INSTALL.md          PC and Pi install, in order                                 -> sp_dashboard
 ```
 
-## Step 1
-Check Folder:
-```
-dashboard/
-├─ backend/
-|       ├─ .env
-|       └─ server.js
-├─ frontend/
-|       ├─ html/
-|       |    ├─ index.html
-|       |    └─ wind.html
-|       ├─ js/
-|       |    ├─ config.js
-|       |    ├─ script.js
-|       |    └─ wind.js
-|       └─ style.css
-└─ database.sql
-```
+The Pi repos hold their folder's contents at the top level. On the Pi itself
+there is no split: every part goes into one flat directory.
 
-## Step 1.5
-Create User and run Database
-```
-Get user info from .env file in <backend/.env>
-Don't forget about Schema Privileges
-```
+# Install
 
-## Step 2
-In backend terminal <dashboard\backend\\> <br><br>
-
-Normal Dependencies:
-```
-npm init -y
-npm install express mysql2 cors dotenv nodemon
-```
-Dev Dependency:
-```
-npm install -D nodemon
-```
-
-## Step 3
-in <backend/package.json>
-```
-"scripts": {
-  "start": "node server.js",
-  "dev": "nodemon server.js"
-}
-```
-While test:
-```
-npm start
-```
-While code:
-```
-npm run dev
-```
-
-## Step 4
-In frontend terminal <dashboard\frontend\\>
-```
-npm init -y
-npm install live-server
-```
-
-## Step 5
-in <frontend/package.json>
-```
-"scripts": {
-  "start": "live-server --host=0.0.0.0 --port=5500 --no-browser"
-}
-```
-then run
-```
-npm start
-```
-then open
-```
-http://IP_of_pc_that_run_backend:5500/html/
-```
-or
-```
-http://localhost:5500/html/
-```
-if localhost
-
-## Note 1
-Change API in <frontend/js/config.js>
-```
-const API = "http://IP_of_pc_that_run_backend:5000/api"
-```
-Check by run
-```
-ipconfig
-```
-on backend pc
-
-
-
-
+See [INSTALL.md](INSTALL.md).

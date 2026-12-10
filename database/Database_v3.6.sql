@@ -473,7 +473,7 @@ CREATE TABLE Actuator (
 -- on a Pi whose agent is still beating reads ONLINE. Restart=always in
 -- mist.service is the mitigation.
 --
--- See AI Assistant/deviceAgentPlan.md.
+-- See docs/plans/deviceAgentPlan.md.
 
 -- Commands and telemetry share this table, told apart by triggerSource:
 -- MANUAL / AUTOMATION rows are commands the Pi polls for, SYSTEM rows are

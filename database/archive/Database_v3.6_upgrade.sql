@@ -533,7 +533,7 @@ CREATE TABLE IF NOT EXISTS Actuator (
 -- on a Pi whose agent is still beating reads ONLINE. Restart=always in
 -- mist.service is the mitigation.
 --
--- See AI Assistant/deviceAgentPlan.md.
+-- See docs/plans/deviceAgentPlan.md.
 
 -- Commands and telemetry share this table, told apart by triggerSource:
 -- MANUAL / AUTOMATION rows are commands the Pi polls for, SYSTEM rows are
@@ -894,7 +894,7 @@ ON DUPLICATE KEY UPDATE appliedAt = appliedAt;
 
 
 -- ----------------------------------------------------------------------------
--- M005 - one liveness concept per Pi   (AI Assistant/deviceAgentPlan.md)
+-- M005 - one liveness concept per Pi   (docs/plans/deviceAgentPlan.md)
 --
 -- THE ONLY DESTRUCTIVE MIGRATION IN THIS FILE. It drops a table and three
 -- columns. Read the warning at the top before running this on real data.
@@ -1052,7 +1052,7 @@ ON DUPLICATE KEY UPDATE appliedAt = appliedAt;
 
 
 -- ----------------------------------------------------------------------------
--- M006 - the upload interval  (AI Assistant/samplingIntervalPlan.md)
+-- M006 - the upload interval  (docs/plans/samplingIntervalPlan.md)
 --
 -- One additive column, so this is an ordinary migration: nothing is dropped and
 -- nothing is rewritten. Existing rows take the DEFAULT 60, which is exactly the

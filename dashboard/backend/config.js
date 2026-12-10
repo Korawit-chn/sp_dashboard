@@ -58,9 +58,9 @@ const DEFAULT_SEND_SECONDS = 60   // what the Pi clients used to hardcode
 // all. Bounding the window instead makes the refusal explicit and keeps every
 // row that IS returned trustworthy.
 //
-// 168 h at the 5 s period across four Pis is roughly 480k rows. Raise it if
-// you need longer windows, but build idx_sensorlog_sensor_time first
-// (section 3 of Database_v3.6.sql) or the query gets slow rather than wrong.
+// 168 h at the 5 s period across four Pis is roughly 480k rows. The window is
+// served by idx_record_datetime on sensorRecord (Database_v4.sql). Raise the
+// ceiling if you need longer windows; the query gets slower, not wrong.
 const DEFAULT_LOG_HOURS = 6
 const MAX_LOG_HOURS = 168
 
@@ -70,7 +70,22 @@ const TIME_CONFIDENCE = ['SYNCED', 'CORRECTED', 'ESTIMATED', 'UNKNOWN']
 
 // --- Actuators ---
 const ACTUATOR_ACTIONS = ['ON', 'OFF', 'SET_SPEED'];
-const TRIGGER_SOURCES = ['MANUAL', 'AUTOMATION', 'SYSTEM'];
+
+// actuatorlog.triggerSource, split by WHO may write each value.
+//
+// Commands come from the dashboard or a future rule, through
+// POST /api/actuatorCommand, and the Pi's poll serves the newest of them.
+// That route accepts these and nothing else. It used to accept all three
+// values, so any caller could write a SYSTEM row.
+const COMMAND_SOURCES = ['MANUAL', 'AUTOMATION'];
+
+// Written only by the backend on the Pi's behalf, from POST /api/actuatorState:
+// RESPONSE for "the hardware changed at this moment" (v4Plan.md section 3.5),
+// with the fan's rpm and pulse count on it. SYSTEM was the fan's periodic
+// telemetry; nothing writes it any more, but old rows keep it. Never served as
+// a command.
+const PI_SOURCES = ['SYSTEM', 'RESPONSE'];
+
 const ACTUATOR_STATES = ['ON', 'OFF', 'IDLE'];
 
 // Outer bound on a mist run. The Pi enforces its own cap from config.txt and
@@ -106,7 +121,8 @@ module.exports = {
   SERVER_STARTED_AT,
   TIME_CONFIDENCE,
   ACTUATOR_ACTIONS,
-  TRIGGER_SOURCES,
+  COMMAND_SOURCES,
+  PI_SOURCES,
   ACTUATOR_STATES,
   MAX_MIST_SECONDS,
   MAX_FAN_SECONDS

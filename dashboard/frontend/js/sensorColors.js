@@ -1,8 +1,8 @@
 // =====================
 // The sensor colour rule. Loaded FIRST, before common.js.
 //
-// Spec: AI Assistant/SENSOR_COLORS.md. The same ten colours, in the same
-// order, are SENSOR_PALETTE / sensor_color() in Reference/plot_sensors.py -
+// Spec: docs/plans/SENSOR_COLORS.md. The same ten colours, in the same
+// order, are SENSOR_PALETTE / sensor_color() in dashboard/tools/plot_sensors.py -
 // matplotlib's "tab:blue".."tab:gray" ARE these hex values. Change one side
 // and you have to change the other, or a sensor reads one colour on the
 // dashboard and another in the analysis figures.
@@ -29,18 +29,22 @@ const SENSOR_PALETTE = [
   "#7f7f7f"  // 10 gray
 ]
 
-// Colour is a function of sensorID ALONE - never of array index, loop counter,
-// draw order, the sort order of the API response, or the sensor's name. Those
-// all move when the data moves; the ID does not. That is what makes sensor 2
-// orange on every chart, still orange when sensors 1 and 4 are unticked, and
-// still orange after sensor 5 is installed tomorrow.
+// Colour is a function of the PLACE's groupID ALONE - never of array index,
+// loop counter, draw order, the sort order of the API response, or the name.
+// Those all move when the data moves; the ID does not. That is what makes
+// place 2 orange on every chart, still orange when places 1 and 4 are
+// unticked, still orange after place 5 is installed tomorrow - and, since V4,
+// still orange after the sensor AT place 2 is swapped for another one.
 //
-// IDs past the end of the palette wrap round, so an unfamiliar sensor gets a
+// It was keyed on sensorID before V4. The rule is the same; only the key moved
+// from the hardware to the place it fills.
+//
+// IDs past the end of the palette wrap round, so an unfamiliar place gets a
 // stable colour rather than no colour.
-function sensorColor(sensorId) {
-  const id = Number(sensorId)
+function sensorColor(groupId) {
+  const id = Number(groupId)
 
-  // Should not happen - /api/logs always carries sensorID. Gray rather than
+  // Should not happen - /api/logs always carries groupID. Gray rather than
   // undefined, so a line still draws if it ever does.
   if (!Number.isFinite(id)) return "#7f7f7f"
 

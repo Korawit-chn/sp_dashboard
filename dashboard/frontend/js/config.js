@@ -12,7 +12,7 @@ window.CONFIG = {
   API: `${location.origin}/api`
 
   // ONLY if you serve the frontend from somewhere else - a separate
-  // live-server, or opening the file directly - point this at the backend by
+  // static server, or opening the file directly - point this at the backend by
   // hand instead. Check the backend PC's address with `ipconfig`.
   // API: "http://192.168.1.100:5000/api"
 }
