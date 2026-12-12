@@ -12,12 +12,18 @@
 -- =====================================================================
 
 USE `sensor_dashboard_v4`;
+
+-- Only readings from this date on are kept. Older ones in group 7 and 8 have a
+-- wrong time (the Pi's clock was off) and are deleted with the group.
+-- A fixed date, not "today", so running this after midnight loses nothing.
+SET @from = '2026-12-12 00:00:00';
+
 START TRANSACTION;
 
 -- The readings and errors. A reading whose time the old group already has
 -- stays behind and is deleted with its group below.
-UPDATE IGNORE `sensorRecord` SET `groupID` = 1 WHERE `groupID` = 8;
-UPDATE IGNORE `sensorRecord` SET `groupID` = 2 WHERE `groupID` = 7;
+UPDATE IGNORE `sensorRecord` SET `groupID` = 1 WHERE `groupID` = 8 AND `datetime` >= @from;
+UPDATE IGNORE `sensorRecord` SET `groupID` = 2 WHERE `groupID` = 7 AND `datetime` >= @from;
 UPDATE `errorlog` SET `groupID` = 1 WHERE `groupID` = 8;
 UPDATE `errorlog` SET `groupID` = 2 WHERE `groupID` = 7;
 
