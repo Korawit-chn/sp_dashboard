@@ -49,11 +49,23 @@ ended up there. Every deviceID, sensorID, actuatorID and actionID keeps its
 number, so the Pis carry on without re-registering. How it decides which
 hardware is at each place is explained at the top of the file.
 
-An older v3-family database (the live `sensor_dashboard_v3af` is one) is
-brought to v3.6 in place first, with `database/archive/Database_v3.6_upgrade.sql`;
-see [the note there](database/archive/README.md). Then run the migration with
-`sensor_dashboard_v3_6` replaced by that database's name throughout. Nothing
-else in `database/archive/` is an install path.
+**Moving from `sensor_dashboard_v3af`** (or another older v3 database) — make
+a copy of it named `sensor_dashboard_v3_6`, bring the copy to v3.6, then do the
+same as above. The original is only read. Stop the Pis first. Do this only if
+there is no `sensor_dashboard_v3_6` yet:
+
+```bash
+mysqldump -u root -p -r v3af_backup.sql sensor_dashboard_v3af
+mysql -u root -p -e "CREATE DATABASE sensor_dashboard_v3_6"
+mysql -u root -p sensor_dashboard_v3_6 < v3af_backup.sql
+mysql -u root -p sensor_dashboard_v3_6 < database/archive/Database_v3.6_upgrade.sql
+mysql -u root -p < database/Database_v4.sql
+mysql -u root -p < database/migrate_v3.6_to_v4.sql
+```
+
+Nothing else in `database/archive/` is an install path.
+
+PowerShell has no `<`. Put the command in `cmd /c "..."` there.
 
 ### 2. Grant the app user
 

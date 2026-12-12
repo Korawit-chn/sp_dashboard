@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <html>
   <a href="index.html">Temp/Humidity/VPD</a> |
-<a href="wind3.html">Wind</a>
+<a href="wind3.html">Wind</a> |
+<a href="offsets.html">Sensor offsets</a>
 <hr>
 
 <head>
@@ -63,19 +64,6 @@
     <tbody></tbody>
   </table>
 
-  <h3>Sensor offsets</h3>
-  <div class="muted">Added to every reading of that sensor when it is saved. VPD is
-    calculated again. Readings already stored do not change.</div>
-  <div id="offsetNote" class="muted" role="status"></div>
-  <table id="offsetTable">
-    <thead>
-      <tr>
-        <th>Sensor</th><th>Temperature</th><th>Humidity</th><th>Wind speed</th><th>Wind direction</th><th>Last changed</th><th></th>
-      </tr>
-    </thead>
-    <tbody></tbody>
-  </table>
-
   <h3>Time range</h3>
   <div id="timeControls" class="panel"></div>
   <!-- Display only: smooths the three charts below from the rows already
@@ -97,14 +85,13 @@
   <!-- config.js, then sensorColors.js, then common.js: common.js reads
        window.CONFIG and defines API, api(), formatAge(), toNumber(),
        getSelectedSensors() and renderSensorCheckboxes(), and that last one
-       calls sensorColor(). The four panel scripts below are independent of
+       calls sensorColor(). The three panel scripts below are independent of
        each other and may be reordered. -->
   <script src="../js/config.js"></script>
   <script src="../js/sensorColors.js"></script>
   <script src="../js/common.js"></script>
   <script src="../js/devices.js"></script>
   <script src="../js/actuators.js"></script>
-  <script src="../js/offsets.js"></script>
   <script src="../js/script.js"></script>
 </body>
 </html>

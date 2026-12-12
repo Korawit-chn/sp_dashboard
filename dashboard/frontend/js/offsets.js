@@ -1,5 +1,5 @@
 // =====================
-// Sensor offsets: one row per sensor fitted at a place now
+// The Sensor offsets page: one row per sensor fitted at a place now
 // =====================
 // api(), apiPost(), toNumber() and sensorListOf() come from common.js. The
 // limits are the server's and arrive with GET /api/sensors.

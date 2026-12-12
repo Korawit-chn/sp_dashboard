@@ -624,8 +624,10 @@ CREATE TABLE IF NOT EXISTS ClimateRuleActuator (
 -- newest row, so a duplicate here would not be harmless.
 -- ============================================================================
 
-INSERT INTO SamplingConfig (periodSeconds, sendSeconds, effectiveFrom, active, note)
-SELECT 5, 60, 0, TRUE, 'initial default'
+-- sendSeconds is left to its default (60): on a database from before M006 the
+-- column does not exist yet at this point, and naming it stopped the upgrade.
+INSERT INTO SamplingConfig (periodSeconds, effectiveFrom, active, note)
+SELECT 5, 0, TRUE, 'initial default'
 WHERE NOT EXISTS (SELECT 1 FROM SamplingConfig);
 
 

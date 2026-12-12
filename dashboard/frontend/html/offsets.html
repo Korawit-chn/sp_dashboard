@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Sensor Offsets</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+
+<body>
+  <a href="index.html">Temp/Humidity/VPD</a> |
+  <a href="wind3.html">Wind</a> |
+  <a href="offsets.html">Sensor offsets</a>
+  <hr>
+
+  <h2>Sensor offsets</h2>
+  <div class="muted">Added to every reading of that sensor when it is saved. VPD is
+    calculated again. Readings already stored do not change.</div>
+  <p id="offsetNote" class="muted" role="status"></p>
+  <table id="offsetTable">
+    <thead>
+      <tr>
+        <th>Sensor</th><th>Temperature</th><th>Humidity</th><th>Wind speed</th><th>Wind direction</th><th>Last changed</th><th></th>
+      </tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <!-- config.js, sensorColors.js, then common.js - see index.html. -->
+  <script src="../js/config.js"></script>
+  <script src="../js/sensorColors.js"></script>
+  <script src="../js/common.js"></script>
+  <script src="../js/offsets.js"></script>
+</body>
+</html>
