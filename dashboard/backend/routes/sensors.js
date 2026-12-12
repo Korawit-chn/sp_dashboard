@@ -6,7 +6,7 @@ const express = require('express')
 const router = express.Router()
 
 const { pool } = require('../db')
-const { toSqlDateTime, toEpochMs, toInt, findOrCreate, asyncRoute } = require('../helpers')
+const { toSqlDateTime, toEpochMs, toInt, toFittingInt, findOrCreate, asyncRoute } = require('../helpers')
 const {
   SENSOR, registerInGroup, registerSensorByUUID, currentGroupOf, currentGroupsOf
 } = require('../groups')
@@ -428,10 +428,10 @@ function mapSensorLogRow(row) {
       row.windDirection ?? null,
       VPD,
       confidence,
-      toInt(row.readLatencyMs),
-      toInt(row.tickJitterMs),
-      toInt(row.queueDelayMs),
-      toInt(row.syncRttMs)
+      toFittingInt(row.readLatencyMs),
+      toFittingInt(row.tickJitterMs),
+      toFittingInt(row.queueDelayMs),
+      toFittingInt(row.syncRttMs)
     ]
   };
 }

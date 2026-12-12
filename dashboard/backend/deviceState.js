@@ -5,7 +5,7 @@
 // answer changes. Pulled out of server.js unchanged - no route, no Express.
 // ===========================================================================
 const { pool } = require('./db')
-const { toSqlDateTime, toEpochMs, toInt } = require('./helpers')
+const { toSqlDateTime, toEpochMs, toFittingInt } = require('./helpers')
 const {
   OFFLINE_AFTER_MS,
   STARTUP_GRACE_MS,
@@ -188,6 +188,10 @@ async function markSeen(deviceID, { nowMs, bootID, uptimeSeconds, source, detail
   //
   // The target columns are qualified (devicestatus.bootID) so it stays obvious
   // which side of the upsert each half of the COALESCE comes from.
+  //
+  // lastSyncOffsetMs follows lastSyncAt instead: an offset too big for the
+  // column is stored as NULL, and must not leave the previous one standing next
+  // to a new sync time.
   await pool.execute(
     `INSERT INTO devicestatus
        (deviceID, lastHeartbeat, bootID, bootAt, connectionStatus,
@@ -199,7 +203,7 @@ async function markSeen(deviceID, { nowMs, bootID, uptimeSeconds, source, detail
        bootAt = COALESCE(incoming.bootAt, devicestatus.bootAt),
        connectionStatus = 'ONLINE',
        lastSyncAt = COALESCE(incoming.lastSyncAt, devicestatus.lastSyncAt),
-       lastSyncOffsetMs = COALESCE(incoming.lastSyncOffsetMs, devicestatus.lastSyncOffsetMs),
+       lastSyncOffsetMs = IF(incoming.lastSyncAt IS NULL, devicestatus.lastSyncOffsetMs, incoming.lastSyncOffsetMs),
        lastSyncRttMs = COALESCE(incoming.lastSyncRttMs, devicestatus.lastSyncRttMs)`,
     [
       deviceID,
@@ -207,8 +211,8 @@ async function markSeen(deviceID, { nowMs, bootID, uptimeSeconds, source, detail
       bootID ?? null,
       bootAtMs == null ? null : toSqlDateTime(bootAtMs),
       syncedNow ? toSqlDateTime(seenAt) : null,
-      toInt(offsetMs),
-      toInt(rttMs)
+      toFittingInt(offsetMs),
+      toFittingInt(rttMs)
     ]
   )
 

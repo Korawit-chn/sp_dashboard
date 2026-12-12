@@ -27,6 +27,19 @@ function toInt(value) {
   return Number.isFinite(n) ? n : null
 }
 
+// For a timing measurement going into an INT column: null when it does not fit.
+//
+// A Pi whose clock is more than ~25 days off the PC's reports a clock offset
+// and a queue delay too big for INT. These numbers are only for diagnosis, so
+// the number is left out; failing the statement would lose the reading (or the
+// heartbeat) it came with.
+const INT_MAX = 2147483647
+
+function toFittingInt(value) {
+  const n = toInt(value)
+  return n != null && Math.abs(n) <= INT_MAX ? n : null
+}
+
 function toFloat(value, decimals = 2) {
   if (value == null || value === '') return null
   const n = Number(value)
@@ -89,4 +102,4 @@ function asyncRoute(fn) {
   }
 }
 
-module.exports = { toSqlDateTime, toEpochMs, toInt, toFloat, findOrCreate, asyncRoute }
+module.exports = { toSqlDateTime, toEpochMs, toInt, toFittingInt, toFloat, findOrCreate, asyncRoute }
