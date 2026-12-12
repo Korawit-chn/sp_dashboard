@@ -150,11 +150,18 @@ async function loadDevices() {
 
       row.innerHTML = `
         <td>${d.deviceID}</td>
-        <td title="${d.deviceUUID || ""}">${label}</td>
+        <td></td>
+        <td></td>
         <td>${d.connectionStatus === "ONLINE" ? "ONLINE" : d.connectionStatus.toLowerCase()}</td>
         <td>${formatAge(d.secondsSinceLastSeen)}</td>
         <td>${d.bootAtMs ? new Date(d.bootAtMs).toLocaleString() : "-"}</td>
       `
+
+      // As text, not HTML: both can be whatever was typed into a config file
+      // on a Pi. The location is the Pi's own, not its sensors'.
+      row.cells[1].textContent = label
+      row.cells[1].title = d.deviceUUID || ""
+      row.cells[2].textContent = d.locationName || "-"
 
       tbody.appendChild(row)
     })

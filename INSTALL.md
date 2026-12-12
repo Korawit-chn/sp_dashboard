@@ -148,7 +148,7 @@ kind of device; on the Pi everything goes into one directory.
 | temp / humidity sensor | `dht22.py` | `config_dht22.txt` | `sensor@dht22` |
 | mist maker | `mist_relay_control.py` + `mist_trigger.py` | `config.txt` | `mist` |
 | fan | `fan_control.py` | `config_fan.txt` | `fan` |
-| *(every Pi)* | `device_agent.py`, `sync_clock.py`, `pi_common/`, `networkList.txt`, `requirements.txt` | — | `device-agent`, `sensor-timesync` |
+| *(every Pi)* | `device_agent.py`, `sync_clock.py`, `pi_common/`, `networkList.txt`, `requirements.txt` | `config_device.txt` | `device-agent`, `sensor-timesync` |
 
 On the Pi they all sit in one directory, scripts and the lib folder side by
 side:
@@ -158,7 +158,7 @@ side:
     dht22.py  C5A.py  sync_clock.py
     mist_relay_control.py  mist_trigger.py  fan_control.py
     device_agent.py
-    config_dht22.txt  config_C5A.txt  config.txt  config_fan.txt
+    config_device.txt  config_dht22.txt  config_C5A.txt  config.txt  config_fan.txt
     networkList.txt   device_uuid.txt   requirements.txt
     pi_common/
 ```
@@ -233,9 +233,9 @@ clock against corrected timestamps.
 **`device-agent`** is the only thing that reports whether a Pi is alive. It
 identifies itself by the device UUID.
 
-It registers nothing, so the order does not matter: a heartbeat for a UUID that
-no sensor or actuator client has registered yet is rejected, and the agent
-simply retries until one does.
+It also registers the Pi itself, with the location in `config_device.txt`
+(step 8). Without one, a heartbeat is rejected until a sensor or actuator client
+on that Pi registers, and the agent simply retries, so the order does not matter.
 
 It also measures the clock offset for the whole Pi and publishes it to
 `/run/sp_dashboard/clock.json`, which is where the sensor clients now read it
@@ -258,6 +258,27 @@ nano ~/sp_dashboard/networkList.txt
 Every client reads it. `$SENSOR_NETWORK_LIST` / `$MIST_NETWORK_LIST` /
 `$SP_NETWORK_LIST` override it per service if you need one pointed elsewhere on
 the bench.
+
+Then say where **this Pi itself** sits, in `config_device.txt`:
+
+```bash
+nano ~/sp_dashboard/config_device.txt
+sudo systemctl restart device-agent
+```
+
+```
+Location: Dome 1
+Name: Dome 1 sensor Pi
+```
+
+This is not where its sensors, mister or fan are. Each of those has its own
+`Location` in its own config (step 9), because one Pi can serve several places.
+`Name` is optional and is what the Devices list shows. With `Location` left
+empty everything still works, and the Pi's location stays blank.
+
+**Updating a Pi that is already set up?** The `*.txt` files in step 5 are this
+Pi's settings. Copy only the `.py` files and `pi_common/`, or its configs and
+`networkList.txt` are replaced by the templates.
 
 ### 9a. Sensors
 
