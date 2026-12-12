@@ -28,6 +28,8 @@
 --     UNIQUE (groupID, datetime) makes upload retries exactly-once again
 --   * actuatorlog: triggerSource gains 'RESPONSE', plus responseTo and
 --     timeConfidence, and recordedAt keeps fractions of a second
+--   * sensor.sensorUUID and SensorGroup.isCurrent (M010): several sensors of
+--     one type at one location, each with its own ID
 --   * two indexes swapped for the ones the backend's queries actually use
 --   * seed rows (one samplingconfig default, the version stamp) and a report
 --
@@ -157,6 +159,9 @@ CREATE TABLE `devicesession` (
 -- ---------------------------------------------------------------------
 CREATE TABLE `sensor` (
   `sensorID`          INT          NOT NULL AUTO_INCREMENT,
+  -- CHANGED: added (M010). The UID in the sensor's config file on its Pi; it
+  -- decides which sensorID that sensor gets. NULL until its Pi sends one.
+  `sensorUUID`        CHAR(36)     DEFAULT NULL,
   `deviceID`          INT          NOT NULL,
   `type`              VARCHAR(50)  NOT NULL,
   `sensorDescription` TEXT,
@@ -169,6 +174,7 @@ CREATE TABLE `sensor` (
   `notes`             TEXT,
   `createdAt`         TIMESTAMP    NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`sensorID`),
+  UNIQUE KEY `uq_sensor_uuid` (`sensorUUID`),
   KEY `idx_sensor_device` (`deviceID`),
   CONSTRAINT `fk_sensor_device` FOREIGN KEY (`deviceID`)
     REFERENCES `device` (`deviceID`) ON DELETE CASCADE
@@ -179,6 +185,9 @@ CREATE TABLE `SensorGroup` (
   `sensorID`   INT       NOT NULL,
   `deviceID`   INT       NOT NULL,
   `locationID` INT       DEFAULT NULL,
+  -- CHANGED: added (M010). 0 for a place its sensor has been moved away from,
+  -- so a sensor with several places has one that counts as "now".
+  `isCurrent`  TINYINT(1) NOT NULL DEFAULT 1,
   `lastUpdate` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`groupID`),
   KEY `idx_sg_sensor` (`sensorID`),
@@ -381,7 +390,8 @@ INSERT INTO `schemaversion` (`migrationID`, `description`) VALUES
   ('M005', 'Device-only liveness: ActuatorStatus dropped, Actuator.deviceID FK, dead DeviceStatus columns removed'),
   ('M006', 'SamplingConfig.sendSeconds: upload interval, separate from the sampling period'),
   ('M007', 'Location.locationName and SensorType.sensorType UNIQUE - findOrCreate() upserts need a key to collide on'),
-  ('M008', 'V4: sensor/actuator groups are places, RESPONSE rows in actuatorlog');
+  ('M008', 'V4: sensor/actuator groups are places, RESPONSE rows in actuatorlog'),
+  ('M010', 'Sensor UID: sensor.sensorUUID and SensorGroup.isCurrent');
 
 -- ---------------------------------------------------------------------
 -- Check: should list 17 tables and 23 foreign keys

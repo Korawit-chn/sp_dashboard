@@ -145,6 +145,10 @@ function sensorNameOf(row) {
 
 // The places present in a set of /api/logs rows, as { groupID, name }.
 //
+// A location can hold several sensors of one type. Where two places would show
+// the same name, the groupID is added, so "DHT22_Inside Dome 1 #7" and "... #12"
+// can be told apart. A name that is already unique stays as it is.
+//
 // Sorted by groupID rather than by first appearance, so the checkbox order is
 // the same on both pages and does not reshuffle when a quiet sensor's first
 // reading lands later in the window. Colour does not depend on this order - see
@@ -158,7 +162,13 @@ function sensorListOf(rows) {
     if (!byId.has(id)) byId.set(id, { groupID: id, name: sensorNameOf(row) })
   })
 
-  return [...byId.values()].sort((a, b) => a.groupID - b.groupID)
+  const places = [...byId.values()].sort((a, b) => a.groupID - b.groupID)
+
+  const uses = new Map()
+  places.forEach(p => uses.set(p.name, (uses.get(p.name) || 0) + 1))
+
+  return places.map(p =>
+    uses.get(p.name) > 1 ? { ...p, name: `${p.name} #${p.groupID}` } : p)
 }
 
 // Both pages built this list with the same loop, so the swatch colour would

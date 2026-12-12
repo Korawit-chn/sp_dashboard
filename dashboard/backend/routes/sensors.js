@@ -7,13 +7,29 @@ const router = express.Router()
 
 const { pool } = require('../db')
 const { toSqlDateTime, toEpochMs, toInt, findOrCreate, asyncRoute } = require('../helpers')
-const { SENSOR, registerInGroup, currentGroupOf, currentGroupsOf } = require('../groups')
+const {
+  SENSOR, registerInGroup, registerSensorByUUID, currentGroupOf, currentGroupsOf
+} = require('../groups')
+const {
+  OFFSETS, applyOffsets, offsetsOf, readOffsets, saveOffsets, toNumbers
+} = require('../offsets')
 const {
   TIME_CONFIDENCE,
   MAX_BATCH_ROWS,
   DEFAULT_LOG_HOURS,
-  MAX_LOG_HOURS
+  MAX_LOG_HOURS,
+  DEFAULT_SEND_SECONDS,
+  SENSOR_BUSY_SECONDS
 } = require('../config')
+
+const UUID_PATTERN = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+/** How long a sensor must be silent before another Pi may take its UID. */
+async function busySeconds() {
+  const [rows] = await pool.query(
+    'SELECT sendSeconds FROM samplingconfig ORDER BY configID DESC LIMIT 1')
+  return Math.max(SENSOR_BUSY_SECONDS, 2 * (rows[0]?.sendSeconds ?? DEFAULT_SEND_SECONDS))
+}
 
 // The answer to an upload carrying a sensorID that is not fitted at any place:
 // swapped out, or from a database that has since been rebuilt. 409 is
@@ -35,7 +51,8 @@ router.post('/registerSensor', asyncRoute(async (req, res) => {
   const {
     deviceUUID,
     sensorType,
-    locationName
+    locationName,
+    sensorUUID
   } = req.body;
 
   // Validate input
@@ -46,6 +63,13 @@ router.post('/registerSensor', asyncRoute(async (req, res) => {
     });
   }
 
+  if (sensorUUID != null && !UUID_PATTERN.test(String(sensorUUID))) {
+    return res.status(400).json({
+      success: false,
+      message: `sensorUUID is not a valid UID (${JSON.stringify(sensorUUID)})`
+    });
+  }
+
   // device and location are find-or-create by a unique name, as an upsert so
   // two sensors on one Pi registering at the same instant cannot race.
   const deviceID   = await findOrCreate('device', 'deviceUUID', 'deviceID', deviceUUID);
@@ -53,23 +77,76 @@ router.post('/registerSensor', asyncRoute(async (req, res) => {
 
   // The hardware and the place it fills - see groups.js. The Pi keeps
   // receiving its sensorID and stamping it on uploads; the backend maps it to
-  // the place.
-  const { hwID, groupID, outcome } = await registerInGroup(SENSOR, {
-    deviceID,
-    type: sensorType,
-    locationID
-  });
+  // the place. A Pi with older code sends no UID and is matched by Pi, type and
+  // location instead.
+  const { hwID, groupID, outcome, refused } = sensorUUID == null
+    ? await registerInGroup(SENSOR, { deviceID, type: sensorType, locationID })
+    : await registerSensorByUUID({
+        deviceID,
+        type: sensorType,
+        locationID,
+        sensorUUID: String(sensorUUID).toLowerCase(),
+        busySeconds: await busySeconds()
+      });
 
-  return res.status(outcome === 'existing' ? 200 : 201).json({
+  // 409: the Pi prints the message, keeps its readings and asks again.
+  if (refused) {
+    console.warn(`registerSensor refused for device ${deviceID}: ${refused}`);
+    return res.status(409).json({ success: false, message: refused });
+  }
+
+  const existing = outcome === 'existing' || outcome === 'adopted';
+
+  return res.status(existing ? 200 : 201).json({
     success: true,
     sensorID: hwID,
     groupID,
     deviceID,
-    existing: outcome === 'existing',
-    swapped: outcome === 'swapped'
+    existing,
+    swapped: outcome === 'swapped',
+    moved: outcome === 'moved'
   });
 
 }));
+
+// The sensors fitted at a place now, with their offsets. `limits` is what
+// POST /sensorOffset accepts, so the dashboard carries no copy of it.
+router.get('/sensors', asyncRoute(async (req, res) => {
+  const [rows] = await pool.query(
+    `SELECT s.sensorID, s.sensorUUID, s.deviceID, s.type AS sensorType,
+            g.groupID, loc.locationName, s.appliedAt, s.notes,
+            ${OFFSETS.map(o => `s.${o.field}`).join(', ')}
+     FROM sensor s
+     JOIN SensorGroup g ON g.sensorID = s.sensorID AND g.isCurrent = 1
+     LEFT JOIN location loc ON loc.locationID = g.locationID
+     ORDER BY g.groupID`)
+
+  res.json({
+    limits: Object.fromEntries(OFFSETS.map(o => [o.field, o.limit])),
+    sensors: rows.map(({ appliedAt, ...r }) => ({
+      ...r,
+      ...toNumbers(r),
+      offsetAppliedAtMs: toEpochMs(appliedAt)
+    }))
+  })
+}))
+
+router.post('/sensorOffset', asyncRoute(async (req, res) => {
+  const sensorID = toInt(req.body.sensorID)
+  const { values, fault } = readOffsets(req.body)
+
+  if (sensorID == null || fault) {
+    return res.status(400).json({ success: false, message: fault || 'sensorID is required' })
+  }
+
+  const saved = await saveOffsets(sensorID, values)
+
+  if (!saved) {
+    return res.status(404).json({ success: false, message: `no sensor ${sensorID}` })
+  }
+
+  res.json({ success: true, sensorID, changed: saved.changed, ...saved.offsets })
+}))
 
 // Readings for a time window, one series per PLACE (groupID). A place keeps
 // its groupID when its sensor is swapped, so its chart line does not break.
@@ -359,6 +436,20 @@ function mapSensorLogRow(row) {
   };
 }
 
+/**
+ * The values to store for a row mapSensorLogRow() accepted: with its sensor's
+ * offsets applied, or `values` unchanged when it has none.
+ *
+ * The row is checked BEFORE the offset, so what errorlog reports is what the
+ * sensor sent. A corrected row can only fail the same check at the very edge of
+ * a column (990 degrees + 20), which is a corrupt reading already; that one is
+ * stored uncorrected rather than lost.
+ */
+function correctedValues(row, values, offsets) {
+  const fixed = applyOffsets(row, offsets.get(Number(row.sensorID)));
+  return fixed === row ? values : mapSensorLogRow(fixed).values ?? values;
+}
+
 // ===========================================================================
 // Corrupt readings
 //
@@ -473,9 +564,11 @@ function singleRowUpload(label, requiredFields) {
     const groupID = await currentGroupOf(SENSOR, toInt(req.body.sensorID));
     if (groupID == null) return unknownSensor(res, req.body.sensorID);
 
+    const offsets = await offsetsOf([req.body.sensorID]);
+
     const [result] = await pool.execute(
       SENSORLOG_INSERT_PREFIX + SENSORLOG_PLACEHOLDERS + SENSORLOG_INSERT_SUFFIX,
-      withGroup(mapped.values, groupID)
+      withGroup(correctedValues(req.body, mapped.values, offsets), groupID)
     );
 
     res.status(200).json({
@@ -540,12 +633,16 @@ router.post('/sensorLogBatch', asyncRoute(async (req, res) => {
   // fitted anywhere answers the whole batch with 409, the same as the foreign
   // key used to: the Pi stamps its CURRENT sensorID on every row it sends, so
   // after it re-registers the same rows come back under an ID that resolves.
-  const groups = await currentGroupsOf(SENSOR, accepted.map(a => a.row.sensorID));
+  // `deviceUUID` is absent from a Pi with older code.
+  const groups = await currentGroupsOf(
+    SENSOR, accepted.map(a => a.row.sensorID), req.body.deviceUUID ?? null);
+
+  const offsets = await offsetsOf(accepted.map(a => a.row.sensorID));
 
   for (const entry of accepted) {
     const groupID = groups.get(Number(entry.row.sensorID));
     if (groupID == null) return unknownSensor(res, entry.row.sensorID);
-    entry.values = withGroup(entry.values, groupID);
+    entry.values = withGroup(correctedValues(entry.row, entry.values, offsets), groupID);
   }
 
   let stored = 0;

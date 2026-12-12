@@ -196,6 +196,18 @@ async function startServer() {
     process.exit(1)
   }
 
+  // Without the M010 columns every sensor registration and upload would fail
+  // with a 500 that names a column, not the missing step.
+  try {
+    await pool.query('SELECT s.sensorUUID, g.isCurrent FROM sensor s, SensorGroup g LIMIT 0')
+  } catch (err) {
+    if (err.code !== 'ER_BAD_FIELD_ERROR') throw err
+    console.error('This database is missing the sensor UID columns. Run this once as root, ' +
+                  'then start the backend again:\n' +
+                  '    database/M010_sensor_uid.sql')
+    process.exit(1)
+  }
+
   try {
     await logDeviceEvent({
       deviceID: null,

@@ -45,6 +45,12 @@ const MIN_SEND_SECONDS = 5
 const MAX_SEND_SECONDS = 3600
 const DEFAULT_SEND_SECONDS = 60   // what the Pi clients used to hardcode
 
+// A sensor UID that shows up on another Pi is taken over only after its place
+// has been silent this long, and never less than two upload intervals. Below
+// that, two running Pis with a copied config file could take one sensor from
+// each other.
+const SENSOR_BUSY_SECONDS = 5 * 60
+
 // --- Dashboard log queries ---
 //
 // GET /api/logs took `hours` straight from the query string and handed it to
@@ -115,6 +121,7 @@ module.exports = {
   MIN_SEND_SECONDS,
   MAX_SEND_SECONDS,
   DEFAULT_SEND_SECONDS,
+  SENSOR_BUSY_SECONDS,
   MAX_BATCH_ROWS,
   DEFAULT_LOG_HOURS,
   MAX_LOG_HOURS,

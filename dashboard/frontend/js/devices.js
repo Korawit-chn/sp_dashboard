@@ -116,12 +116,16 @@ function deviceLabel(d) {
   if (d.devicename) return d.devicename
   if (d.description) return d.description
 
-  // Set(): two DHT22s at the same location would otherwise print twice.
-  const sensors = [...new Set(
-    (d.sensors || []).map(s => `${s.sensorType || "sensor"} @ ${s.locationName || "?"}`)
-  )]
+  // Counted, so two DHT22s at the same location read "DHT22 @ Dome 1 x2".
+  const counts = new Map()
+  for (const s of d.sensors || []) {
+    const name = `${s.sensorType || "sensor"} @ ${s.locationName || "?"}`
+    counts.set(name, (counts.get(name) || 0) + 1)
+  }
 
-  if (sensors.length) return sensors.join(", ")
+  if (counts.size) {
+    return [...counts].map(([name, n]) => n > 1 ? `${name} x${n}` : name).join(", ")
+  }
 
   return d.deviceUUID ? d.deviceUUID.slice(0, 8) : `device ${d.deviceID}`
 }

@@ -24,13 +24,20 @@ mysql -u root -p < database/Database_v4.sql
 It starts with `DROP DATABASE IF EXISTS sensor_dashboard_v4`, so it is only
 for building new. It ends by printing the table list and the version stamp.
 
+**A V4 database made before 2026-12-12** needs two more columns. This adds them
+and changes nothing else. Run it once, before starting the new backend:
+
+```bash
+mysql -u root -p < database/M010_sensor_uid.sql
+```
+
 **Moving from v3.6** — `sensor_dashboard_v3_6` holds every reading you have.
 Build V4 next to it, then copy the data across. The copy only reads v3.6, so
 v3.6 stays as it is: the archive, and the way back.
 
 ```bash
 mysqldump -u root -p sensor_dashboard_v3_6 > v3_6_backup.sql
-sudo systemctl stop mist fan "sensor@*"      # on each Pi
+sudo systemctl stop mist fan "sensor@*" "dht22@*"      # on each Pi
 mysql -u root -p < database/Database_v4.sql
 mysql -u root -p < database/migrate_v3.6_to_v4.sql
 ```
@@ -146,6 +153,7 @@ kind of device; on the Pi everything goes into one directory.
 |---|---|---|---|
 | wind sensor | `C5A.py` | `config_C5A.txt` | `sensor@C5A` |
 | temp / humidity sensor | `dht22.py` | `config_dht22.txt` | `sensor@dht22` |
+| an extra DHT22 on the same Pi | *(same script)* | `config_dht22_<name>.txt` | `dht22@<name>` |
 | mist maker | `mist_relay_control.py` + `mist_trigger.py` | `config.txt` | `mist` |
 | fan | `fan_control.py` | `config_fan.txt` | `fan` |
 | *(every Pi)* | `device_agent.py`, `sync_clock.py`, `pi_common/`, `networkList.txt`, `requirements.txt` | `config_device.txt` | `device-agent`, `sensor-timesync` |
@@ -278,7 +286,8 @@ empty everything still works, and the Pi's location stays blank.
 
 **Updating a Pi that is already set up?** The `*.txt` files in step 5 are this
 Pi's settings. Copy only the `.py` files and `pi_common/`, or its configs and
-`networkList.txt` are replaced by the templates.
+`networkList.txt` are replaced by the templates. The sensor configs also hold
+each sensor's `UID`; without it the sensor gets a new ID.
 
 ### 9a. Sensors
 
@@ -311,6 +320,21 @@ sudo systemctl daemon-reload
 
 sudo systemctl enable --now sensor@dht22
 sudo systemctl enable --now sensor@C5A      # only if this Pi has one
+```
+
+On its first start each script adds a `UID:` line to its config. That is the
+sensor's identity: **keep it, and the sensor keeps its ID** through restarts, a
+new pin, a new location or a new Pi.
+
+**A second DHT22 on this Pi**, at the same location or another one:
+
+```bash
+grep -v '^UID:' config_dht22.txt > config_dht22_right.txt   # copy without the UID
+nano config_dht22_right.txt                                 # its own GPIO
+
+sudo cp ~/src/sensor/deploy/dht22@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now dht22@right
 ```
 
 (`sensor-timesync` was installed in step 7 — it is on every Pi, not just

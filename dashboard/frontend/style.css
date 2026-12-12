@@ -50,3 +50,16 @@ th {
   margin-right: 14px;
   white-space: nowrap;
 }
+
+/* Wide enough for a UID on one line, so a row is two lines high, not six. */
+#offsetTable {
+  max-width: none;
+}
+
+#offsetTable input {
+  width: 4.5em;
+}
+
+#offsetTable td {
+  white-space: nowrap;
+}

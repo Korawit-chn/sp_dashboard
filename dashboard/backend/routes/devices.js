@@ -207,10 +207,10 @@ router.get('/devices', asyncRoute(async (req, res) => {
   // The sensors each Pi has fitted at a place right now. A sensor that was
   // swapped out stays in the database but is no longer on any Pi's list.
   const [sensors] = await pool.query(
-    `SELECT s.sensorID, s.deviceID, s.sensorDescription,
+    `SELECT s.sensorID, s.sensorUUID, s.deviceID, s.sensorDescription,
             s.type AS sensorType, g.groupID, loc.locationName
      FROM sensor s
-     JOIN SensorGroup g ON g.sensorID = s.sensorID
+     JOIN SensorGroup g ON g.sensorID = s.sensorID AND g.isCurrent = 1
      LEFT JOIN location loc ON loc.locationID = g.locationID
      ORDER BY s.sensorID`
   );
@@ -220,6 +220,7 @@ router.get('/devices', asyncRoute(async (req, res) => {
     if (!sensorsByDevice.has(s.deviceID)) sensorsByDevice.set(s.deviceID, []);
     sensorsByDevice.get(s.deviceID).push({
       sensorID: s.sensorID,
+      sensorUUID: s.sensorUUID,
       groupID: s.groupID,
       sensorType: s.sensorType,
       locationName: s.locationName,
