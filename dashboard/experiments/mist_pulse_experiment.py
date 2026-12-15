@@ -1,17 +1,23 @@
 """mist_pulse_experiment.py - Mist Maker Experiment #1.
 
-    0. Everything off for 10 min, so there is a steady "before"
+    Start, once:
+    a. Fan on 1 hr, to dry the box out
+    b. Everything off for 1 hr, so there is a steady "before"
+
+    Then, until you press Ctrl+C:
     1. Mist, 5 loops of 5 s on / 5 s off
-    2. Wait 1 hr
+    2. Wait 3 hr
     3. Fan on 1 hr
     4. Fan off 1 hr
+
+From the second round on, the hour with the fan off is the "before".
 
 Runs on the backend PC and drives the hardware through the dashboard API.
 Python 3 only, nothing to install.
 
     python mist_pulse_experiment.py --dry-run   # print the steps, send nothing
-    python mist_pulse_experiment.py --hour 60   # rehearsal: each hour takes 60 s, the 10 min 10 s
-    python mist_pulse_experiment.py             # the real run, about 3 hr 10 min
+    python mist_pulse_experiment.py --hour 60   # rehearsal: each hour takes 60 s
+    python mist_pulse_experiment.py             # the real run, about 5 hours a round
 
 THE RECORD
     mist_pulse_experiment.txt, next to this script: when each part started,
@@ -19,12 +25,17 @@ THE RECORD
 
         Mist pulse experiment at Inside Box 1 (5 loops, 5s on / 5s off)
         Time Record
-        2026-12-15 08:50:10 All off (T 28.5 C, RH 71.8%)
+        2026-12-15 07:00:05 Fan on 100% (T 28.6 C, RH 80.3%)
+        2026-12-15 08:00:10 All off (T 28.5 C, RH 71.8%)
+        Repeat 1
         2026-12-15 09:00:15 Mist 5 loops (T 28.4 C, RH 72.0%)
         2026-12-15 09:01:05 Wait (T 28.4 C, RH 74.5%)
-        2026-12-15 10:01:10 Fan on 100% (T 28.1 C, RH 82.0%)
-        2026-12-15 11:01:15 Fan off (T 28.0 C, RH 70.2%)
-        2026-12-15 12:01:15 End
+        2026-12-15 12:01:10 Fan on 100% (T 28.1 C, RH 82.0%)
+        2026-12-15 13:01:15 Fan off (T 28.0 C, RH 70.2%)
+        Repeat 2
+        2026-12-15 14:01:20 Mist 5 loops (T 28.2 C, RH 71.5%)
+        ...
+        2026-12-15 17:30:00 Stopped by Ctrl+C
         experiment end
 
     T and RH are the last reading taken at or before that time by the sensor
@@ -32,9 +43,10 @@ THE RECORD
     upload about once a minute, so a value is filled in a little after its
     line appears. Everything between the parts is in the database.
 
-    "experiment end" is what experiment_manager.py looks for. A .txt left from
-    an earlier run is moved into results/ when a new run starts. A stopped run
-    is not resumed: the box is already wet, so it starts again from the top.
+    Ctrl+C is the normal way to end, so it writes "experiment end", which is
+    what experiment_manager.py looks for. An error does not. A .txt left from
+    an earlier run is moved into results/ when a new run starts, and the new
+    run begins again from the top.
 
 WHEN THE CLOCK STARTS
     A step is timed from the Pi's RESPONSE row in actuatorlog, never from when
@@ -42,7 +54,7 @@ WHEN THE CLOCK STARTS
     from the time written in it, which is when the hardware really switched.
     No RESPONSE within --timeout stops the experiment.
 
-THE 10 MINUTES OFF
+THE HOUR OFF AT THE START
     Counted from when both Pis have confirmed OFF. If anyone switches the mist
     or fan on meanwhile, the experiment stops before misting: the "before"
     would not be one.
@@ -54,7 +66,8 @@ THE MIST STEP IS ONE COMMAND
     so 45 lands in the last 5 s off and 50 could let a sixth burst start.
 
 IF SOMETHING GOES WRONG
-    Ctrl+C or an error turns the mister and the fan off. Both runs also carry
+    Ctrl+C or an error turns the mister and the fan off and ends the
+    experiment; it does not carry on to the next round. Both runs also carry
     a duration, so the Pi ends them on its own if this PC or the network dies.
 """
 
@@ -69,6 +82,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 LOOPS = 5
+WAIT_HOURS = 3          # after the mist, for the humidity to finish rising
 MIST_ON_SECONDS = 5
 MIST_OFF_SECONDS = 5
 
@@ -91,9 +105,6 @@ READING_POLL_SECONDS = 15
 # A sensor that has sent nothing for this long after a part started is not
 # waited for any more. Inside the one hour that readings() looks back.
 READING_GIVE_UP = timedelta(minutes=30)
-
-# After the last part, how long to wait for a value that has not arrived yet.
-LAST_READING_SECONDS = 120
 
 # No proxy: the backend is on this PC or the local network.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -147,8 +158,26 @@ class Dashboard:
                 (when, float(row["temperature"]), float(row["humidity"])))
         return found
 
+    def wait_ready(self):
+        give_up = time.monotonic() + self.timeout
+        while True:
+            try:
+                return self._request("/api/time")
+            except OSError as e:
+                if time.monotonic() >= give_up:
+                    raise ExperimentError(f"cannot reach the backend: {e}")
+                say(f"backend not answering ({e}), trying again")
+                time.sleep(2)
+
     def send(self, group_id, action, duty=None, seconds=None, retry=True):
-        """Issue a command and return its actionID."""
+        """Issue a command and return its actionID.
+
+        With retry=False it is sent once only, so first wait until the backend
+        is answering: a short outage must not end a run of many hours.
+        """
+        if not retry:
+            self.wait_ready()
+
         body = {"groupID": group_id, "action": action, "triggerSource": "AUTOMATION"}
         if duty is not None:
             body["pwmDutyPercent"] = duty
@@ -235,7 +264,8 @@ class Record:
         self.location = location
         self.title = (f"Mist pulse experiment at {location} "
                       f"({LOOPS} loops, {MIST_ON_SECONDS}s on / {MIST_OFF_SECONDS}s off)")
-        self.parts = []         # [start time, label, value text or None]
+        self.parts = []         # [start time, label, value text or None, repeat]
+        self.repeat = 0         # 0 before the first round
         self.tail = []
         self._archive()
         self.save()
@@ -254,14 +284,18 @@ class Record:
 
     def save(self):
         lines = [self.title, "Time Record"]
-        for when, label, value in self.parts:
+        shown = 0
+        for when, label, value, repeat in self.parts:
+            if repeat != shown:
+                lines.append(f"Repeat {repeat}")
+                shown = repeat
             lines.append(f"{when:{TIME_FORMAT}} {label}" + (f" ({value})" if value else ""))
         tmp = RECORD.with_suffix(".tmp")
         tmp.write_text("\n".join(lines + self.tail) + "\n", encoding="utf-8")
         tmp.replace(RECORD)
 
     def start_part(self, when, label):
-        self.parts.append([when, label, None])
+        self.parts.append([when, label, None, self.repeat])
         self.save()
 
     def finish(self, *tail):
@@ -363,9 +397,10 @@ def run_all_off(dash, record, group_ids, count):
 
 def all_off(dash, group_ids):
     """Best effort: one failing must not stop the other being turned off."""
+    dash.timeout = min(dash.timeout, 10)    # we are leaving, do not hang on
     for group_id in group_ids:
         try:
-            dash.send(group_id, "OFF", retry=False)
+            dash.send(group_id, "OFF")
         except Exception as e:
             say(f"COULD NOT SEND OFF to place {group_id}: {e} - check the hardware")
 
@@ -385,8 +420,7 @@ def main():
                    help="where the mister, fan and sensor are (default Inside Box 1)")
     p.add_argument("--duty", type=float, default=100, help="fan speed in percent (default 100)")
     p.add_argument("--hour", type=int, default=3600,
-                   help="seconds in each 1-hour step, and 6x the 10-minute one; "
-                        "use a small number to rehearse")
+                   help="seconds in each hour of the plan; use a small number to rehearse")
     p.add_argument("--timeout", type=float, default=120,
                    help="longest wait for a RESPONSE, in seconds (default 120)")
     p.add_argument("--dry-run", action="store_true", help="print the steps and exit")
@@ -401,16 +435,17 @@ def main():
     mist_total = LOOPS * loop                       # 50 s
     mist_run = mist_total - MIST_OFF_SECONDS        # 45 s, see the header
 
-    before = args.hour // 6                         # 10 min
-
     if args.dry_run:
         print(f"Location: {args.location}")
-        print(f"0. Mist OFF, fan OFF, wait {before} s")
+        print(f"Start: mist OFF, fan {args.duty:g}% for {args.hour} s")
+        print(f"       fan OFF, everything off for {args.hour} s")
         print(f"1. Mist ON for {mist_run} s, {mist_total} s counted "
               f"({LOOPS} loops of {MIST_ON_SECONDS} s on / {MIST_OFF_SECONDS} s off)")
-        print(f"2. Mist OFF, wait {args.hour} s")
+        print(f"2. Mist OFF, wait {WAIT_HOURS * args.hour} s")
         print(f"3. Fan {args.duty:g}% for {args.hour} s")
         print(f"4. Fan OFF, wait {args.hour} s")
+        print(f"Then 1 to 4 again, until Ctrl+C. One round is about "
+              f"{(mist_total + (WAIT_HOURS + 2) * args.hour) / 60:.0f} min.")
         print("Every time is counted from the Pi's RESPONSE.")
         return 0
 
@@ -418,12 +453,12 @@ def main():
     touched = []
     record = None
 
-    def stopped(reason):
+    def stopped(reason, *tail):
         say(reason)
         all_off(dash, touched)      # first: the hardware matters most
         if record:
             record.fill(final=True)
-            record.finish(f"{datetime.now():{TIME_FORMAT}} {reason}")
+            record.finish(f"{datetime.now():{TIME_FORMAT}} {reason}", *tail)
 
     keep_awake(True)
     try:
@@ -442,33 +477,33 @@ def main():
         if not dash.readings(args.location):
             say(f"WARNING: no sensor at '{args.location}' has sent a reading in the last hour")
 
-        # Also proves both Pis answer before anything is switched on.
-        run_all_off(dash, record, (mist, fan), before)
+        # Confirmed before the fan starts, so it cannot be drying a box that is
+        # still being misted.
+        say("sending mist OFF")
+        switch(dash, mist, "OFF")
 
-        # Not retried: a lost reply could mean it was accepted, and a second
-        # ON would start the 45 s again.
-        run_part(dash, record, f"Mist {LOOPS} loops", mist, "ON", mist_total,
-                 seconds=mist_run, retry=False)
-
-        # The Pi's timer has already stopped the mister. This OFF confirms it,
-        # and gives the wait a RESPONSE to count from.
-        run_part(dash, record, "Wait", mist, "OFF", args.hour)
         run_part(dash, record, f"Fan on {args.duty:g}%", fan, "SET_SPEED", args.hour,
                  duty=args.duty, seconds=args.hour)
-        run_part(dash, record, "Fan off", fan, "OFF", args.hour)
-        ended = datetime.now()
+        run_all_off(dash, record, (mist, fan), args.hour)
 
-        give_up = time.monotonic() + LAST_READING_SECONDS
-        while record.pending() and time.monotonic() < give_up:
-            record.fill()
-            if record.pending():
-                time.sleep(READING_POLL_SECONDS)
-        record.fill(final=True)
-        record.finish(f"{ended:{TIME_FORMAT}} End", END_LINE)
-        say(f"finished, record: {RECORD}")
+        while True:
+            record.repeat += 1
+            say(f"=== repeat {record.repeat} === (Ctrl+C to stop)")
+
+            # Not retried: a lost reply could mean it was accepted, and a
+            # second ON would start the 45 s again.
+            run_part(dash, record, f"Mist {LOOPS} loops", mist, "ON", mist_total,
+                     seconds=mist_run, retry=False)
+
+            # The Pi's timer has already stopped the mister. This OFF confirms
+            # it, and gives the wait a RESPONSE to count from.
+            run_part(dash, record, "Wait", mist, "OFF", WAIT_HOURS * args.hour)
+            run_part(dash, record, f"Fan on {args.duty:g}%", fan, "SET_SPEED", args.hour,
+                     duty=args.duty, seconds=args.hour)
+            run_part(dash, record, "Fan off", fan, "OFF", args.hour)
     except KeyboardInterrupt:
-        stopped("Stopped by Ctrl+C")
-        return 130      # what experiment_manager.py reads as "stopped by hand"
+        stopped("Stopped by Ctrl+C", END_LINE)
+        return 0
     except Exception as e:
         stopped(f"STOPPED: {e}")
         if not isinstance(e, ExperimentError):
@@ -476,8 +511,6 @@ def main():
         return 1
     finally:
         keep_awake(False)
-
-    return 0
 
 
 if __name__ == "__main__":
