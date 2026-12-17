@@ -69,10 +69,14 @@ IF SOMETHING GOES WRONG
     Ctrl+C or an error turns the mister and the fan off and ends the
     experiment; it does not carry on to the next round. Both runs also carry
     a duration, so the Pi ends them on its own if this PC or the network dies.
+
+mist_pulse_N_experiment.py imports this file and runs the same parts with a
+growing number of pulses, so keep the two together.
 """
 
 import argparse
 import ctypes
+import itertools
 import json
 import sys
 import time
@@ -94,7 +98,6 @@ FAN_TYPE = "FAN"
 CLOCK_SLACK_MS = 2000
 
 RECORD = Path(__file__).resolve().with_suffix(".txt")
-RESULTS = RECORD.parent / "results"
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 END_LINE = "experiment end"
 
@@ -259,27 +262,28 @@ class Record:
     """The .txt file. Rewritten whole each time, because the T and RH of a part
     arrive after its line does."""
 
-    def __init__(self, dash, location):
+    def __init__(self, dash, location, path, title):
         self.dash = dash
         self.location = location
-        self.title = (f"Mist pulse experiment at {location} "
-                      f"({LOOPS} loops, {MIST_ON_SECONDS}s on / {MIST_OFF_SECONDS}s off)")
+        self.path = path
+        self.title = title
         self.parts = []         # [start time, label, value text or None, repeat]
         self.repeat = 0         # 0 before the first round
+        self.headings = {}      # repeat: its heading
         self.tail = []
         self._archive()
         self.save()
 
-    @staticmethod
-    def _archive():
+    def _archive(self):
         """Move an earlier run's .txt out of the way, never over another file."""
-        if not RECORD.exists():
+        if not self.path.exists():
             return
-        finished = RECORD.read_text(encoding="utf-8").strip().endswith(END_LINE)
-        RESULTS.mkdir(exist_ok=True)
-        target = RESULTS / (f"{RECORD.stem}_{datetime.now():%Y-%m-%d_%H%M%S}"
+        finished = self.path.read_text(encoding="utf-8").strip().endswith(END_LINE)
+        results = self.path.parent / "results"
+        results.mkdir(exist_ok=True)
+        target = results / (f"{self.path.stem}_{datetime.now():%Y-%m-%d_%H%M%S}"
                             f"{'' if finished else '_stopped'}.txt")
-        RECORD.rename(target)
+        self.path.rename(target)
         say(f"moved the previous record to {target}")
 
     def save(self):
@@ -287,12 +291,17 @@ class Record:
         shown = 0
         for when, label, value, repeat in self.parts:
             if repeat != shown:
-                lines.append(f"Repeat {repeat}")
+                lines.append(self.headings[repeat])
                 shown = repeat
             lines.append(f"{when:{TIME_FORMAT}} {label}" + (f" ({value})" if value else ""))
-        tmp = RECORD.with_suffix(".tmp")
+        tmp = self.path.with_suffix(".tmp")
         tmp.write_text("\n".join(lines + self.tail) + "\n", encoding="utf-8")
-        tmp.replace(RECORD)
+        tmp.replace(self.path)
+
+    def start_repeat(self, note):
+        self.repeat += 1
+        self.headings[self.repeat] = f"Repeat {self.repeat}" + (f" ({note})" if note else "")
+        say(f"=== {self.headings[self.repeat]} === (Ctrl+C to stop)")
 
     def start_part(self, when, label):
         self.parts.append([when, label, None, self.repeat])
@@ -413,8 +422,14 @@ def keep_awake(on):
             ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
 
-def main():
-    p = argparse.ArgumentParser(description="Mist Maker Experiment #1")
+def mist_seconds(pulses):
+    """(length of the mist part, how long to ask the Pi for). See the header."""
+    total = pulses * (MIST_ON_SECONDS + MIST_OFF_SECONDS)
+    return total, total - MIST_OFF_SECONDS
+
+
+def make_parser(description):
+    p = argparse.ArgumentParser(description=description)
     p.add_argument("--url", default="http://127.0.0.1:5000", help="backend address")
     p.add_argument("--location", default="Inside Box 1",
                    help="where the mister, fan and sensor are (default Inside Box 1)")
@@ -424,31 +439,24 @@ def main():
     p.add_argument("--timeout", type=float, default=120,
                    help="longest wait for a RESPONSE, in seconds (default 120)")
     p.add_argument("--dry-run", action="store_true", help="print the steps and exit")
-    args = p.parse_args()
+    return p
 
+
+def parse(p):
+    args = p.parse_args()
     if not 0 < args.duty <= 100:
         p.error("--duty must be above 0 and at most 100")
     if not 1 <= args.hour <= 3600:
         p.error("--hour must be 1 to 3600")
+    return args
 
-    loop = MIST_ON_SECONDS + MIST_OFF_SECONDS
-    mist_total = LOOPS * loop                       # 50 s
-    mist_run = mist_total - MIST_OFF_SECONDS        # 45 s, see the header
 
-    if args.dry_run:
-        print(f"Location: {args.location}")
-        print(f"Start: mist OFF, fan {args.duty:g}% for {args.hour} s")
-        print(f"       fan OFF, everything off for {args.hour} s")
-        print(f"1. Mist ON for {mist_run} s, {mist_total} s counted "
-              f"({LOOPS} loops of {MIST_ON_SECONDS} s on / {MIST_OFF_SECONDS} s off)")
-        print(f"2. Mist OFF, wait {WAIT_HOURS * args.hour} s")
-        print(f"3. Fan {args.duty:g}% for {args.hour} s")
-        print(f"4. Fan OFF, wait {args.hour} s")
-        print(f"Then 1 to 4 again, until Ctrl+C. One round is about "
-              f"{(mist_total + (WAIT_HOURS + 2) * args.hour) / 60:.0f} min.")
-        print("Every time is counted from the Pi's RESPONSE.")
-        return 0
+def run_experiment(args, path, title, rounds, wait_hours):
+    """The start, then one round for each of `rounds`, then everything off.
 
+    `rounds` gives (pulses, label of the mist part, note for the heading) and
+    may never end. Returns the exit code.
+    """
     dash = Dashboard(args.url, args.timeout)
     touched = []
     record = None
@@ -470,8 +478,8 @@ def main():
         mist = find_place(places, MIST_TYPE, args.location)["groupID"]
         fan = find_place(places, FAN_TYPE, args.location)["groupID"]
 
-        record = Record(dash, args.location)
-        say(f"Mist pulse experiment at {args.location}, record: {RECORD}")
+        record = Record(dash, args.location, path, title)
+        say(f"{title}, record: {path}")
         touched = [mist, fan]
 
         if not dash.readings(args.location):
@@ -486,21 +494,24 @@ def main():
                  duty=args.duty, seconds=args.hour)
         run_all_off(dash, record, (mist, fan), args.hour)
 
-        while True:
-            record.repeat += 1
-            say(f"=== repeat {record.repeat} === (Ctrl+C to stop)")
+        for pulses, label, note in rounds:
+            record.start_repeat(note)
+            mist_total, mist_run = mist_seconds(pulses)
 
             # Not retried: a lost reply could mean it was accepted, and a
-            # second ON would start the 45 s again.
-            run_part(dash, record, f"Mist {LOOPS} loops", mist, "ON", mist_total,
+            # second ON would start the mist again.
+            run_part(dash, record, label, mist, "ON", mist_total,
                      seconds=mist_run, retry=False)
 
             # The Pi's timer has already stopped the mister. This OFF confirms
             # it, and gives the wait a RESPONSE to count from.
-            run_part(dash, record, "Wait", mist, "OFF", WAIT_HOURS * args.hour)
+            run_part(dash, record, "Wait", mist, "OFF", wait_hours * args.hour)
             run_part(dash, record, f"Fan on {args.duty:g}%", fan, "SET_SPEED", args.hour,
                      duty=args.duty, seconds=args.hour)
             run_part(dash, record, "Fan off", fan, "OFF", args.hour)
+
+        stopped("Finished", END_LINE)
+        return 0
     except KeyboardInterrupt:
         stopped("Stopped by Ctrl+C", END_LINE)
         return 0
@@ -511,6 +522,30 @@ def main():
         return 1
     finally:
         keep_awake(False)
+
+
+def main():
+    args = parse(make_parser("Mist Maker Experiment #1"))
+
+    if args.dry_run:
+        mist_total, mist_run = mist_seconds(LOOPS)
+        print(f"Location: {args.location}")
+        print(f"Start: mist OFF, fan {args.duty:g}% for {args.hour} s")
+        print(f"       fan OFF, everything off for {args.hour} s")
+        print(f"1. Mist ON for {mist_run} s, {mist_total} s counted "
+              f"({LOOPS} loops of {MIST_ON_SECONDS} s on / {MIST_OFF_SECONDS} s off)")
+        print(f"2. Mist OFF, wait {WAIT_HOURS * args.hour} s")
+        print(f"3. Fan {args.duty:g}% for {args.hour} s")
+        print(f"4. Fan OFF, wait {args.hour} s")
+        print(f"Then 1 to 4 again, until Ctrl+C. One round is about "
+              f"{(mist_total + (WAIT_HOURS + 2) * args.hour) / 60:.0f} min.")
+        print("Every time is counted from the Pi's RESPONSE.")
+        return 0
+
+    title = (f"Mist pulse experiment at {args.location} "
+             f"({LOOPS} loops, {MIST_ON_SECONDS}s on / {MIST_OFF_SECONDS}s off)")
+    rounds = itertools.repeat((LOOPS, f"Mist {LOOPS} loops", ""))
+    return run_experiment(args, RECORD, title, rounds, WAIT_HOURS)
 
 
 if __name__ == "__main__":
